@@ -2,7 +2,7 @@
 // DEPOSITS — le registre des dépôts broker : la source du bilan de fin de mois
 // Découpé depuis app/admin/page.tsx (03/09/2026) : un fichier par onglet, l’état et les handlers restent
 // dans useAdminState (app/admin/_state.tsx) et arrivent ici par contexte.
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { toast } from '@/components/admin/Dialog';
 import { BROKERS } from '@/lib/member/brokers';
 import { useAdmin } from '../_state';
@@ -16,6 +16,27 @@ export function DepositsTab() {
   // Ici : la ligne change d'état TOUT DE SUITE à l'écran, l'enregistrement part en arrière-plan, et seule une
   // erreur la remet comme avant (avec un message). Rien d'autre n'est rechargé.
   const [onlyTodo, setOnlyTodo] = useState(false);
+  const [sheetAppend, setSheetAppend] = useState<{ running: boolean; text: string | null; error: boolean }>({ running: false, text: null, error: false });
+  useEffect(() => { setSheetAppend((s) => (s.text || s.error ? { running: false, text: null, error: false } : s)); }, [ym]);
+  const appendMissingRows = () => {
+    setSheetAppend({ running: true, text: null, error: false });
+    void fetch('/api/member/admin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ appendDepositSheet: { ym } }) })
+      .then(async (r) => {
+        const j = (await r.json().catch(() => ({}))) as { error?: string; ok?: boolean; added?: number; already?: number; skippedNoLogin?: number; created?: boolean };
+        if (!r.ok || j.ok === false || j.error) throw new Error(j.error ?? `HTTP ${r.status}`);
+        const created = j.created ? 'Onglet créé. ' : '';
+        setSheetAppend({
+          running: false,
+          error: false,
+          text: `${created}${ym} — ${j.added ?? 0} lignes ajoutées, ${j.already ?? 0} déjà présentes, ${j.skippedNoLogin ?? 0} ignorées : sans login`,
+        });
+      })
+      .catch((e) => {
+        const text = (e as Error).message || 'erreur';
+        setSheetAppend({ running: false, error: true, text });
+        toast(`⚠ ${text}`, 'error');
+      });
+  };
   const [saving, setSaving] = useState<Record<string, boolean>>({});
   const setComStatus = (d: (typeof deposits)[number], comStatus: 'pending' | 'received' | 'canceled') => {
     const prev = d.detail;
@@ -166,7 +187,9 @@ export function DepositsTab() {
                 <button disabled={monthDeps.length === 0} onClick={copySheet} style={{ ...goldBtn, opacity: monthDeps.length === 0 ? 0.5 : 1 }}>📋 COPIER POUR LE SHEET COMPTA</button>
                 <button disabled={monthDeps.length === 0} onClick={exportSheetCsv} style={{ ...goldBtn, opacity: monthDeps.length === 0 ? 0.5 : 1 }}>⬇ CSV COMPTA</button>
                 <button disabled={monthDeps.length === 0} onClick={exportCsv} title="registre brut : une ligne par saisie, ressaisies comprises" style={{ ...goldBtn, background: 'transparent', color: 'var(--dim)', opacity: monthDeps.length === 0 ? 0.5 : 1 }}>⬇ registre brut</button>
+                <button disabled={sheetAppend.running} onClick={appendMissingRows} title={`Ajoute au Sheet les dépôts ${ym} dont l'ID Account n'est pas encore dans l'onglet. Ne modifie aucune ligne déjà pointée.`} style={{ ...goldBtn, opacity: sheetAppend.running ? 0.5 : 1 }}>{sheetAppend.running ? 'Ajout…' : 'Ajouter les lignes manquantes'}</button>
               </div>
+              {sheetAppend.text && <p className="mono" style={{ ...dimP, color: sheetAppend.error ? '#ff6b8a' : 'var(--text)' }}>{sheetAppend.text}</p>}
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 10 }}>
                 <Kpi label="DEPOSITS" value={String(monthDeps.length)} accent="var(--cyan)" />
                 <Kpi label="DEPOSITED" value={`$${Math.floor(depTotals.deposited)}`} accent="var(--cyan)" />
