@@ -18,7 +18,7 @@ import { TG_ALLOWED_UPDATES } from '@/lib/member/tgWebhook';
 import { publishToChannels } from '@/lib/channel/publish';
 import { extraMirrors } from '@/lib/channel/mirrors';
 import { sendLiveWelcome } from '@/lib/member/liveWelcome';
-import { scheduleDepositSheetSync, dubaiYm } from '@/lib/admin/depositSheetSync';
+import { scheduleDepositSheetSync, dubaiYm, syncDepositsYmLoose } from '@/lib/admin/depositSheetSync';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -355,6 +355,7 @@ type Body = {
     addDeposit?: { tg_id: number; broker?: string; amount: number; commission?: number; date?: string; note?: string; nature?: 'broker' | 'direct' };
     updateDeposit?: { id: string; amount?: number; commission?: number; comStatus?: string; note?: string; broker?: string; date?: string; bookedYm?: string | null };
     deleteDeposit?: string;
+    appendDepositSheet?: { ym?: string };
     customPush?: { title: string; body: string; url?: string; audience: string; tg_id?: number };
     memberDetail?: number; addNote?: { tg_id: number; text: string }; deleteNote?: string;
     setLegalName?: { tg_id: number; name: string }; revealMember?: number; revealAccount?: string; offboard?: number; resetOnboarding?: number; offboardBatch?: Array<{ tg_id: number; reason?: string }>; connectSth?: string; winbackList?: boolean; reconnectSth?: number; sthStatusCheck?: number; sthAudit?: string; channelAutojoin?: 'get' | 'on' | 'off'; moveSth?: string; dismiss?: string; nudged?: number; lotsOk?: string; lots?: number; notify?: boolean; channelPost?: { chatId: string; text: string; buttonText?: string; buttonUrl?: string };
@@ -481,6 +482,16 @@ async function run(body: Body, s: AdminSession, req: NextRequest): Promise<NextR
       await db.from('member_actions').insert({ tg_id: Number(p.tg_id), member_no: mn?.[0]?.member_no ?? null, kind: 'nudge', status: 'done', done_by: `${who} (push)`, detail: { via: 'admin', note: `push from TOOLS: ${title}`, push: sent } as never });
     }
     return NextResponse.json({ sent });
+  }
+
+  // ===== SHEET COMPTA — ajout seul des ID Account absents de l'onglet du mois =====
+  // Protégé par guard() comme le reste du POST. N'efface rien : la synchro refuse déjà clear/rewrite.
+  if (body.appendDepositSheet) {
+    const raw = body.appendDepositSheet.ym;
+    const ym = typeof raw === 'string' && raw.trim() ? raw.trim() : dubaiYm();
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(ym)) return NextResponse.json({ error: 'mois invalide (YYYY-MM)' }, { status: 400 });
+    const result = await syncDepositsYmLoose({ db, ym });
+    return NextResponse.json(result, { status: result.ok ? 200 : 500 });
   }
 
   // ===== REGISTRE DES DÉPÔTS — le bilan broker de fin de mois =====
