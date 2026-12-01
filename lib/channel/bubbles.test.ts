@@ -32,26 +32,26 @@ test('catalog has 24 unique (day, slot) rows, bubble1 to bubble4 only, 18–24 N
   assert.ok(rows.every((r) => r.report.mode === 'prog'));
 });
 
-test('PROG window is 11:30–13:00 Dubai every day, including Saturday and Sunday', () => {
-  assert.equal(PROG_AT, '11:30');
-  const wed1130 = Date.parse('2026-11-18T11:30:00+04:00');
-  const wed1129 = Date.parse('2026-11-18T11:29:00+04:00');
-  const wed1300 = Date.parse('2026-11-18T13:00:00+04:00');
-  assert.equal(inProgWindow(dubaiNow(wed1130)), true);
-  assert.equal(inProgWindow(dubaiNow(wed1129)), false);
-  assert.equal(inProgWindow(dubaiNow(wed1300)), false);
-  // l'ancien 09:30 semaine / 10:00 week-end ne déclenche plus
-  assert.equal(inProgWindow(dubaiNow(Date.parse('2026-11-18T09:30:00+04:00'))), false);
+test('PROG window is 08:00–09:30 Dubai every day, including Saturday and Sunday', () => {
+  assert.equal(PROG_AT, '08:00');
+  const wed0800 = Date.parse('2026-11-18T08:00:00+04:00');
+  const wed0759 = Date.parse('2026-11-18T07:59:00+04:00');
+  const wed0930 = Date.parse('2026-11-18T09:30:00+04:00');
+  assert.equal(inProgWindow(dubaiNow(wed0800)), true);
+  assert.equal(inProgWindow(dubaiNow(wed0759)), false);
+  assert.equal(inProgWindow(dubaiNow(wed0930)), false);
+  // l'ancien 11:30 (bulles après 13:00) ne déclenche plus : la première bulle est vers 09:50
+  assert.equal(inProgWindow(dubaiNow(Date.parse('2026-11-18T11:30:00+04:00'))), false);
   assert.equal(inProgWindow(dubaiNow(Date.parse('2026-11-21T10:00:00+04:00'))), false);
-  const sat1129 = Date.parse('2026-11-21T11:29:00+04:00');
-  const sat1130 = Date.parse('2026-11-21T11:30:00+04:00');
-  const sun1130 = Date.parse('2026-11-22T11:30:00+04:00');
-  assert.equal(inProgWindow(dubaiNow(sat1129)), false);
-  assert.equal(inProgWindow(dubaiNow(sat1130)), true);
-  assert.equal(inProgWindow(dubaiNow(sun1130)), true);
+  const sat0759 = Date.parse('2026-11-21T07:59:00+04:00');
+  const sat0800 = Date.parse('2026-11-21T08:00:00+04:00');
+  const sun0800 = Date.parse('2026-11-22T08:00:00+04:00');
+  assert.equal(inProgWindow(dubaiNow(sat0759)), false);
+  assert.equal(inProgWindow(dubaiNow(sat0800)), true);
+  assert.equal(inProgWindow(dubaiNow(sun0800)), true);
 });
 
-test('11:30 sends every bubble of the day once; 13:30 and 15:00 schedule nothing, and an old live row is not a separate send', () => {
+test('08:00 sends every bubble of the day once; 11:30, 13:30 and 15:00 schedule nothing, and an old live row is not a separate send', () => {
   const at = (iso: string) => dubaiNow(Date.parse(iso));
   const live = row({
     id: 3, day: '2026-11-21', slot: 'bubble3', scheduled_at: '2026-11-21T20:35:00+04:00',
@@ -61,62 +61,53 @@ test('11:30 sends every bubble of the day once; 13:30 and 15:00 schedule nothing
     id: 1, day: '2026-11-21', slot: 'bubble1', scheduled_at: '2026-11-21T13:15:00+04:00',
     report: { mode: 'prog', subject: 'A Saturday in Dubai' },
   });
-  assert.deepEqual(briefingDue(at('2026-11-21T11:29:00+04:00'), [prog, live]).map((x) => x.id), []);
-  assert.deepEqual(briefingDue(at('2026-11-21T11:30:00+04:00'), [prog, live]).map((x) => x.id), [1, 3]);
+  assert.deepEqual(briefingDue(at('2026-11-21T07:59:00+04:00'), [prog, live]).map((x) => x.id), []);
+  assert.deepEqual(briefingDue(at('2026-11-21T08:00:00+04:00'), [prog, live]).map((x) => x.id), [1, 3]);
+  assert.deepEqual(briefingDue(at('2026-11-21T11:30:00+04:00'), [prog, live]), []);
   assert.deepEqual(briefingDue(at('2026-11-21T13:30:00+04:00'), [prog, live]), []);
   assert.deepEqual(briefingDue(at('2026-11-21T15:00:00+04:00'), [prog, live]), []);
   const sent = row({ ...prog, report: { ...(prog.report as object), prog_sent_at: 'x' } });
   const faite = row({ ...live, report: { ...(live.report as object), faite: true } });
   const replaced = row({ ...prog, id: 4, report: { ...(prog.report as object), fallback_approved: true } });
-  assert.deepEqual(briefingDue(at('2026-11-21T11:35:00+04:00'), [sent, faite, replaced]), []);
-  // un horaire déjà choisi ne retire pas la bulle du message de 11:30 : Mathieu les enregistre toutes d'un coup
+  assert.deepEqual(briefingDue(at('2026-11-21T08:10:00+04:00'), [sent, faite, replaced]), []);
+  // un horaire déjà choisi ne retire pas la bulle du message du matin : Mathieu les enregistre toutes d'un coup
   const chosen = row({ ...prog, report: { ...(prog.report as object), chosen_at: 'x', chosen_hm: '16:30' } });
-  assert.deepEqual(briefingDue(at('2026-11-21T11:30:00+04:00'), [chosen]).map((x) => x.id), [1]);
+  assert.deepEqual(briefingDue(at('2026-11-21T08:05:00+04:00'), [chosen]).map((x) => x.id), [1]);
   // 15:00 ne change pas la ligne : pas d'abandon, le texte de remplacement reste en place
   assert.equal(prog.status, 'info');
   assert.equal(prog.text, 'A live day in Dubai');
 });
 
-test('3 slots prefer 13:00 / 15:30 / 18:00, never before 13:00, and avoid CM posts and other bubbles by 30 min', () => {
-  assert.deepEqual(SLOT_PREF, ['13:00', '15:30', '18:00']);
-  const day = '2026-11-21';
-  assert.deepEqual(pickBubbleSlots(day, []), ['13:00', '15:30', '18:00']);
-  // un post CM à 13:26 : 13:00 est à 26 min, donc écart insuffisant ; 13:30 aussi (4 min)
-  const cm1326 = '2026-11-21T13:26:00+04:00';
-  const slots = pickBubbleSlots(day, [cm1326]);
-  assert.equal(slots.length, 3);
-  assert.ok(!slots.includes('13:00') && !slots.includes('13:30'));
-  assert.ok(slots.includes('15:30') && slots.includes('18:00'));
-  assert.ok(slots.every((hm) => hm >= SLOT_MIN));
-  const taken = [cm1326, ...slots.map((hm) => `${day}T${hm}:00+04:00`)];
-  for (const hm of slots) {
+test('4 slots sit in the v3 windows, never on the hour, and stay 20 min from a written post', () => {
+  assert.deepEqual(SLOT_PREF, ['09:50', '12:40', '17:05', '21:35']);
+  const day = '2026-11-25'; // mercredi
+  const slots = pickBubbleSlots(day, []);
+  assert.equal(slots.length, 4);
+  assert.ok(slots.every((hm) => hm >= SLOT_MIN && !hm.endsWith(':00')));
+  const windows = [
+    ['09:42', '10:02'],
+    ['12:28', '12:52'],
+    ['16:55', '17:18'],
+    ['21:22', '21:48'],
+  ];
+  slots.forEach((hm, i) => {
+    assert.ok(hm >= windows[i][0] && hm <= windows[i][1], `${hm} hors fenêtre ${windows[i].join('-')}`);
+  });
+  const near = '2026-11-25T12:40:00+04:00';
+  const shifted = pickBubbleSlots(day, [near]);
+  assert.equal(shifted.length, 3);
+  for (const hm of shifted) {
     const ms = Date.parse(`${day}T${hm}:00+04:00`);
-    for (const iso of [cm1326]) {
-      assert.ok(Math.abs(ms - Date.parse(iso)) >= 30 * 60_000, `${hm} trop près de ${iso}`);
-    }
+    assert.ok(Math.abs(ms - Date.parse(near)) >= 20 * 60_000, `${hm} trop près`);
+    assert.ok(!hm.endsWith(':00'));
   }
-  // un horaire avant 13:00 n'est jamais proposé, même s'il est libre
-  const morning = pickBubbleSlots(day, []);
-  assert.ok(morning.every((hm) => hm >= '13:00'));
-  assert.ok(!morning.includes('12:30') && !morning.includes('11:48'));
-  // deux bulles du même DM reçoivent des créneaux distincts (le 2e évite ceux déjà réservés)
   const first = pickBubbleSlots(day, []);
   const second = pickBubbleSlots(day, first.map((hm) => `${day}T${hm}:00+04:00`));
-  assert.equal(second.length, 3);
   assert.ok(second.every((hm) => !first.includes(hm)));
-  // grille encore assez fournie s'il reste peu de place
-  const crowded = [
-    '2026-11-21T13:00:00+04:00', '2026-11-21T14:00:00+04:00', '2026-11-21T15:00:00+04:00',
-    '2026-11-21T16:00:00+04:00', '2026-11-21T17:00:00+04:00', '2026-11-21T18:00:00+04:00',
-  ];
-  const squeezed = pickBubbleSlots(day, crowded);
-  assert.equal(squeezed.length, 3);
-  assert.ok(squeezed.every((hm) => hm >= '13:00'));
-  for (const hm of squeezed) {
+  for (const hm of second) {
     const ms = Date.parse(`${day}T${hm}:00+04:00`);
-    assert.ok(crowded.every((iso) => Math.abs(ms - Date.parse(iso)) >= 30 * 60_000), hm);
+    assert.ok(first.every((f) => Math.abs(ms - Date.parse(`${day}T${f}:00+04:00`)) >= 20 * 60_000));
   }
-  void taken;
 });
 
 test('11:30 briefing is one French-labelled script per bubble, with the lines to say in quotes', () => {
@@ -197,10 +188,10 @@ test('choosing a slot writes scheduled_at and does not schedule a live reminder 
     report: { mode: 'prog', subject: 'A Saturday in Dubai' },
   });
   const cm = ['2026-11-21T12:37:00+04:00', '2026-11-21T14:08:00+04:00'];
-  const tooEarly = applyTimeChoice(r, '12:30', cm, '@mathieu', '2026-11-21T11:35:00.000Z');
+  const tooEarly = applyTimeChoice(r, '08:40', cm, '@mathieu', '2026-11-21T11:35:00.000Z');
   assert.equal(tooEarly.ok, false);
-  if (!tooEarly.ok) assert.match(tooEarly.reason, /13:00/);
-  const clash = applyTimeChoice(r, '13:00', ['2026-11-21T13:26:00+04:00'], '@mathieu', '2026-11-21T11:35:00.000Z');
+  if (!tooEarly.ok) assert.match(tooEarly.reason, /09:20/);
+  const clash = applyTimeChoice(r, '13:10', ['2026-11-21T13:22:00+04:00'], '@mathieu', '2026-11-21T11:35:00.000Z');
   assert.equal(clash.ok, false);
   const ok = applyTimeChoice(r, '16:30', cm, '@mathieu', '2026-11-21T11:35:00.000Z');
   assert.equal(ok.ok, true);
@@ -253,7 +244,7 @@ test('plan section lists tomorrow\'s bubbles and replaces the single video idea'
   assert.equal(isBubbleRow(oldLive), true);
 });
 
-test('new bubble rows are prog only, with the CM fields, at Dubai slots after 13:00', () => {
+test('new bubble rows are prog only, with the CM fields, inside the Dubai v3 windows', () => {
   const script = {
     theme: 'Or et marché',
     subject: 'Demain je dis simplement quoi surveiller.',
@@ -267,19 +258,20 @@ test('new bubble rows are prog only, with the CM fields, at Dubai slots after 13
   assert.equal(rows.length, 4);
   assert.deepEqual(rows.map((r) => r.slot), ['bubble1', 'bubble2', 'bubble3', 'bubble4']);
   assert.ok(rows.every((r) => r.kind === 'video' && r.status === 'info' && r.report.mode === 'prog'));
-  assert.deepEqual(rows.map((r) => r.scheduled_at.slice(11, 16)), ['13:00', '16:00', '18:30', '21:00']);
+  const hms = rows.map((r) => r.scheduled_at.slice(11, 16));
+  assert.deepEqual(hms, pickBubbleSlots('2026-11-25', [], 4));
+  assert.ok(hms.every((hm) => hm >= SLOT_MIN && !hm.endsWith(':00')));
   assert.equal(rows[0].report.why, script.why);
   assert.equal(rows[0].report.hook, script.hook);
   assert.equal(rows[0].report.closing, script.closing);
   assert.equal(rows[0].text, script.hook);
-  assert.deepEqual(pickBubbleSlots('2026-11-25', [], 4), ['13:00', '16:00', '18:30', '21:00']);
-  const shifted = pickBubbleSlots('2026-11-25', ['2026-11-25T13:10:00+04:00'], 4);
-  assert.equal(shifted.length, 4);
+  const shifted = pickBubbleSlots('2026-11-25', ['2026-11-25T12:35:00+04:00'], 4);
+  assert.equal(shifted.length, 3);
   assert.ok(shifted.every((hm) => hm >= SLOT_MIN));
-  const taken = ['2026-11-25T13:10:00+04:00', ...shifted.map((hm) => `2026-11-25T${hm}:00+04:00`)];
+  const taken = ['2026-11-25T12:35:00+04:00', ...shifted.map((hm) => `2026-11-25T${hm}:00+04:00`)];
   for (let i = 0; i < taken.length; i++) {
     for (let j = i + 1; j < taken.length; j++) {
-      assert.ok(Math.abs(Date.parse(taken[i]) - Date.parse(taken[j])) >= 30 * 60_000, `${taken[i]} / ${taken[j]}`);
+      assert.ok(Math.abs(Date.parse(taken[i]) - Date.parse(taken[j])) >= 20 * 60_000, `${taken[i]} / ${taken[j]}`);
     }
   }
 });

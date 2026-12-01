@@ -2,8 +2,8 @@
 //
 // 🔁 REFONTE DU 10/11/2026 (Mathieu : le canal sonne répétitif et robotique, il veut que ça sonne comme s'il postait
 // lui-même). Ce qui suit dans ce commentaire décrit la version du 15/10 ; ce qui a changé :
-//   · plus de séquence fixe : un plan de 4 à 5 posts par jour, heures tirées au hasard dans des fenêtres larges, formats
-//     pondérés jamais deux fois de suite (lib/channel/plan.ts), pour laisser la place aux 4 bulles vidéo de Mathieu ;
+//   · grille v3 (27/11/2026) : 10 ou 11 posts écrits plus 4 bulles, heures de Dubaï, 1 ou 2 CTA.
+//     L'ancienne grille (10/11) faisait 4 à 5 posts. Les formats et les heures sont dans lib/channel/plan.ts.
 //   · plus d'en-tête « 🔵💙 HOW IT WORKS », plus de 👇 obligatoire, 1 ou 2 CTA par jour (les seuls boutons, 2 au plus) ;
 //   · la carte de gain fixe (« ✅ +$X at 0.10 lot … Closed by Algoria AI ») devient un trade commenté à la 1re personne ;
 //   · le guide de ton est contrôlé par le code (lib/channel/tone.ts) : un texte refusé est réécrit une fois, puis le
@@ -47,7 +47,7 @@
 import { liveTrades, type Trade } from './recap';
 import { publishPollToChannels, publishToChannels, sourceChannel } from './publish';
 import { adminTgIds, notifyOwner } from '@/lib/member/notifyOwner';
-import { buildDayPlan, type PlanFormat } from './plan';
+import { buildDayPlan, dubaiTimeMs, kindWithoutThinNews, type PlanFormat } from './plan';
 import { driveWanted, listDrivePhotos, LOW_STOCK, pickFresh, readDriveEnv, sendDrivePhoto, type PhotoCandidate, type PhotoUse } from './photos';
 import { firstLine, normLine, rationedIn, similarity, SIMILAR } from './tone';
 import { HISTORY_MAINTENANCE } from '@/lib/member/historyMaintenance';
@@ -255,11 +255,11 @@ function nextIn<T>(list: T[], from: number, ok: (x: T) => boolean): number {
 }
 
 /** Les formats publiables (les anciens noms restent lisibles pour les plans d'avant le 10/11/2026). */
-const POST_KINDS = ['backstage', 'gold', 'qa', 'story', 'trade', 'poll', 'lesson', 'cta', 'morning', 'howto', 'tp'];
+const POST_KINDS = ['backstage', 'dubai', 'short', 'news', 'gold', 'qa', 'story', 'vip_teaser', 'trade', 'poll', 'lesson', 'cta', 'morning', 'howto', 'tp'];
 /** Une fiche « How it works » sans son en-tête : les faits seulement (la pédagogie reformulée). */
 const cardFacts = (t: string) => t.split('\n').filter((l) => !l.includes(HOW)).join('\n').trim();
-/** Écart minimal entre le dernier appel du webinaire et un autre post du CM. */
-const WB_GAP_MS = 60 * 60_000;
+/** Écart minimal entre le dernier appel du webinaire et un autre post du CM (même plancher que bulle / post). */
+const WB_GAP_MS = 20 * 60_000;
 
 /** Crée les posts du jour (une seule fois : (day, slot) est unique). Renvoie le nombre de lignes créées. */
 export async function planDay(db: Db, day: string): Promise<number> {
@@ -285,9 +285,11 @@ export async function planDay(db: Db, day: string): Promise<number> {
   const wb = (await upcomingSessions(db, 1).catch(() => []))[0] as WebinarSession | undefined;
   const wbStart = wb ? Date.parse(wb.starts_at) : 0;
   const wbDay = wb && wbStart > now ? tradingDayOf(wbStart) : null;
-  const wbPhase: WbPhase | null = wbDay === day ? 'today' : wbDay && wbDay === addDaysCm(day, 1) ? 'tomorrow' : wbDay && wbDay === addDaysCm(day, 2) ? 'soon' : null;
+  // Pas de webinaire le vendredi (grille v3). Le mercredi, s'il y a un live, les CTA deviennent les rappels.
+  const friday = new Date(`${day}T12:00:00Z`).getUTCDay() === 5;
+  const wbPhase: WbPhase | null = friday ? null : wbDay === day ? 'today' : wbDay && wbDay === addDaysCm(day, 1) ? 'tomorrow' : wbDay && wbDay === addDaysCm(day, 2) ? 'soon' : null;
 
-  const planned = buildDayPlan({ day, weekend, timeMs: (hhmm) => tradingTimeMs(day, hhmm), rand: Math.random, prevKind, trades: winCards && !weekend, ...(wbPhase === 'today' ? { ctas: 2 as const } : {}) });
+  const planned = buildDayPlan({ day, weekend, timeMs: (hhmm) => dubaiTimeMs(day, hhmm), rand: Math.random, prevKind, trades: winCards && !weekend, ...(wbPhase === 'today' ? { ctas: 2 as const } : {}) });
   // CTA : deux le même jour = un « Mathieu » et un « app », comme avant ; un seul = l'autre famille que la dernière fois
   const ctaSlots = planned.filter((p) => p.kind === 'cta');
   const fams: Array<'app' | 'mathieu'> = ctaSlots.length > 1 ? ['mathieu', 'app'] : [lastFam === 'app' ? 'mathieu' : 'app'];
@@ -360,6 +362,19 @@ export async function planDay(db: Db, day: string): Promise<number> {
   // refusé deux fois par les garde-fous → le post SAUTE (10/11/2026 : la banque sonnait robot), sauf les annonces du
   // webinaire, qui gardent leur texte.
   const ctx = await dayContext(db, day).catch(() => null);
+  // Pas d'actu solide : le créneau news devient du perso, une histoire ou une question. On n'invente pas une news.
+  if (!ctx?.news?.length) {
+    for (let k = 0; k < rows.length; k++) {
+      if (rows[k].kind !== 'news') continue;
+      const taken = rows.map((r) => String(r.kind));
+      const repl = kindWithoutThinNews('news', false, taken);
+      rows[k].kind = repl;
+      rows[k].ref = repl;
+      rows[k].button_text = null;
+      rows[k].button_url = null;
+      briefs[k] = { kind: repl } as Brief;
+    }
+  }
   if (ctx && wb && wbPhase) ctx.webinar = `Mathieu's free live webinar on Zoom is ${wbPhase === 'today' ? 'TONIGHT' : wbPhase === 'tomorrow' ? `TOMORROW, ${ukDay(wb.starts_at)}` : `IN 2 DAYS, on ${ukDay(wb.starts_at)}`}, at ${webinarTimesInline(wb.starts_at)}, 45 minutes in English. The announcement posts carry one button to save a seat, and one line: or just DM @mathieu_algoria the single word LIVE and the seat is saved. The final reminder (we go live in a few minutes) does not add that line. The morning post may mention the webinar in one warm line (no link, no button, no pointing below); other posts do not mention it. Never a Zoom link in the channel, never a second button, nothing negative, no promise of gains.`;
   const write = (b: Brief | 'poll' | null, openings: string[] = []) => (!ctx || !b ? Promise.resolve(null)
     : b === 'poll' ? writePoll(ctx, openings).then((p) => (p ? JSON.stringify(p) : null)).catch(() => null)
@@ -459,7 +474,7 @@ async function videoIdea(db: Db): Promise<string | null> {
 // ── LE MESSAGE AUX ADMINS ─────────────────────────────────────────────────────────────────────────────
 
 const STATUS: Record<string, string> = { draft: '⏳ à valider', approved: '✅ validé', publishing: '📤 en cours', published: '📣 publié', skipped: '❌ pas publié', expired: '⌛ expiré' };
-const NUM = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧'];
+const NUM = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩', '⑪'];
 const parisHHMM = (iso: string) => new Date(iso).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Paris' });
 
 async function rowsOf(db: Db, day: string): Promise<Row[]> {
@@ -468,7 +483,8 @@ async function rowsOf(db: Db, day: string): Promise<Row[]> {
 }
 
 const HEADS: Record<string, string> = {
-  backstage: 'COULISSES', gold: "AVIS SUR L'OR", qa: 'QUESTION DE MEMBRE', story: 'HISTOIRE PERSO', trade: 'TRADE COMMENTÉ',
+  backstage: 'COULISSES', dubai: 'DUBAÏ', short: 'PHRASE COURTE', news: 'ACTU', gold: "AVIS SUR L'OR",
+  qa: 'QUESTION', story: 'HISTOIRE PERSO', vip_teaser: 'TEASER VIP', trade: 'TRADE COMMENTÉ',
   poll: 'SONDAGE', lesson: 'PÉDAGOGIE', morning: 'BONJOUR', howto: 'HOW IT WORKS', tp: 'CARTE DE GAIN',
 };
 const headOf = (r: { kind: string; ref: string | null }) => (r.kind === 'cta' ? (r.ref?.startsWith('webinar-') ? 'CTA 🎤 WEBINAIRE' : 'CTA 🔘') : HEADS[r.kind] ?? r.kind.toUpperCase());
@@ -498,7 +514,8 @@ export function renderPlan(day: string, rows: Row[]): { text: string; keyboard: 
       const poll = (r.report as { poll?: { question: string; options: string[] } } | null)?.poll;
       parts.push(`<blockquote>📊 ${esc(poll?.question ?? r.text ?? '')}${(poll?.options ?? []).map((o) => `\n▫️ ${esc(o)}`).join('')}</blockquote>`);
     } else {
-      parts.push(`<blockquote>${esc(safeSlice(plain(r.text ?? ''), 420))}</blockquote>`);
+      const cap = posts.length > 8 ? 160 : 420;
+      parts.push(`<blockquote>${esc(safeSlice(plain(r.text ?? ''), cap))}</blockquote>`);
       if (r.button_text) parts.push(`🔘 ${esc(r.button_text)}`);
     }
   });
@@ -512,7 +529,7 @@ export function renderPlan(day: string, rows: Row[]): { text: string; keyboard: 
   if (posts.some((r) => r.status === 'draft')) keyboard.push([{ text: '✅ Tout valider', callback_data: `cma:${day}` }]);
   const toggles = posts.map((r, i) => ({ r, i })).filter(({ r }) => ['draft', 'approved', 'skipped'].includes(r.status) && Date.parse(r.scheduled_at) + (r.status === 'approved' ? 0 : GRACE_MS) > Date.now())
     .map(({ r, i }) => ({ text: `${r.status === 'skipped' ? '↩️' : '❌'} ${NUM[i] ?? i + 1}`, callback_data: `cmt:${r.id}` }));
-  if (toggles.length) keyboard.push(toggles);
+  for (let i = 0; i < toggles.length; i += 5) keyboard.push(toggles.slice(i, i + 5));
   if (posts.some((r) => ['draft', 'approved'].includes(r.status))) keyboard.push([{ text: tomorrow ? '🚫 Rien demain' : '🚫 Rien aujourd\'hui', callback_data: `cmn:${day}` }]);
   return { text, keyboard };
 }
@@ -615,21 +632,19 @@ async function pickWin(db: Db, r: Row): Promise<{ trade: Trade; net10: number; f
 
 /** LE SECOURS DU TRADE COMMENTÉ (modèle absent ou texte refusé deux fois) : quelques tournures à la première personne,
  *  tirées au hasard, avec les vrais chiffres ({{RESULT}}, remplacé par le code). Elles passent par les mêmes garde-fous. */
-export function tradeFallback(f: TradeFacts, rand: () => number = Math.random): string {
-  const dir = f.direction ? `${f.direction} ` : '';
-  const move = f.entry && f.exit ? `, ${f.entry} to ${f.exit}` : '';
+export function tradeFallback(_f: TradeFacts, rand: () => number = Math.random): string {
   const open = [
-    `The AI just closed a ${dir}on gold${move}.`,
-    `That one went the right way : a gold ${dir}trade${move}.`,
-    `I was watching this one : gold ${dir}${move ? move.slice(2) : 'trade'}, and ${f.how}.`,
-    `Gold ${dir}from the AI this afternoon, ${f.how}.`,
-    `One more for the AI on gold, a ${dir}trade${move}.`,
+    '🟡 <b>The AI just closed one on gold</b>',
+    '📈 <b>A gold trade just closed</b>',
+    '✨ <b>This one closed while I was watching</b>',
+    '🟡 <b>Algoria AI just closed a gold trade</b>',
+    '📈 <b>One more closed on gold</b>',
   ];
   const close = [
-    'Copied automatically on every connected account.',
-    'Nobody had to do anything, the copy handled it.',
-    "Members didn't touch a thing, their accounts copied it.",
-    'Same trade on every account that copies Algoria, at its own size.',
+    'Algoria AI handled it from open to close.',
+    'It was copied on every connected account.',
+    'I watched it. The AI did the trade.',
+    'Same trade, copied at your own size.',
   ];
   const pick = <T,>(a: T[]) => a[Math.floor(rand() * a.length)];
   return [pick(open).replace(/\s+/g, ' ').replace(' ,', ','), '{{RESULT}}', pick(close)].join('\n\n');
@@ -730,7 +745,7 @@ function briefOf(r: Row): Brief | null {
   if (r.kind === 'morning') return { kind: 'morning' };
   if (r.kind === 'backstage') return { kind: 'backstage', photo: !!(r.photo_url || rep.photo_key) };
   if (r.kind === 'howto' || r.kind === 'lesson') { const p = HOWTO.find((x) => x.id === r.ref); return p ? { kind: 'lesson', card: cardFacts(p.text) } : null; }
-  if (r.kind === 'qa' || r.kind === 'gold' || r.kind === 'story') return { kind: r.kind };
+  if (r.kind === 'qa' || r.kind === 'gold' || r.kind === 'story' || r.kind === 'dubai' || r.kind === 'short' || r.kind === 'news' || r.kind === 'vip_teaser') return { kind: r.kind };
   if (r.kind === 'cta' && r.ref?.startsWith('webinar-') && rep.goal) return { kind: 'cta', goal: rep.goal, reference: r.text ?? '', button: r.button_text ?? '', ...(rep.times ? { times: rep.times } : {}) };
   if (r.kind === 'cta') { const c = CTAS.find((x) => x.id === r.ref); return c ? { kind: 'cta', goal: CTA_GOAL[c.id] ?? 'bring them to the app', reference: c.text, button: c.btn } : null; }
   return null; // trade (écrit à son heure) et sondage (pas de réécriture par réponse, ❌ pour le retirer)
@@ -766,7 +781,7 @@ export async function handleCmReply(db: Db, msg: any, defer: (fn: () => Promise<
   // l'emoji »). Une ligne sans numéro prolonge la correction d'au-dessus.
   const asks: Array<{ n: number; text: string }> = [];
   for (const line of text.split(/\n+/)) {
-    const m = /^\s*([1-9])\s*[:.)-]?\s+(.+)$/.exec(line) ?? /^\s*([1-9])\s*[:.)-]\s*(.+)$/.exec(line);
+    const m = /^\s*(1[01]|[1-9])\s*[:.)-]?\s+(.+)$/.exec(line) ?? /^\s*(1[01]|[1-9])\s*[:.)-]\s*(.+)$/.exec(line);
     if (m) asks.push({ n: Number(m[1]), text: m[2].trim() });
     else if (asks.length && line.trim()) asks[asks.length - 1].text += ` ${line.trim()}`;
   }

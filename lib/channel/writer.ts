@@ -20,7 +20,7 @@ import { tradingDayOf, tradingTimeMs } from '@/lib/display/tradingDay';
 import { liveTrades } from './recap';
 import { HISTORY_MAINTENANCE } from '@/lib/member/historyMaintenance';
 import { safeSlice, stripAppLines, wellFormed } from './text';
-import { firstLine, rationedIn, toneIssue, type ToneContext } from './tone';
+import { emojisOf, firstLine, rationedIn, toneIssue, type ToneContext } from './tone';
 import { usd } from './usd';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -138,10 +138,10 @@ async function systemPrompt(): Promise<string> {
 VOICE (10/11/2026, Mathieu: the channel must sound like HIM posting, not like a bot): you ARE Mathieu, the founder. Always the first person ("I", "my", "me"). Casual, like a text to friends who follow what you build. Short sentences. Plain words. Never corporate, never hype, never a slogan. The AI is "Algoria" or "the AI". Algoria is an ecosystem (the AI that trades gold, the app, the copy on your own account, the community, Mathieu), never "an algorithm for MetaTrader 5" or "a bot you install".
 
 STYLE GUIDE (a post that breaks one is thrown away):
-- Start with the actual point. Never open on the day of the week ("Tuesday…", "Happy Friday…"), never "Good morning family".
+- Start with the actual point. The first line starts with one emoji. Never open on the day of the week ("Tuesday…", "Happy Friday…"), never "Good morning family".
 - No header line, no title in capitals (never "🔵💙 HOW IT WORKS", never "YOU ASKED").
-- 0 to 2 emojis in the whole post (zero is often best). 🙏🏼 and 🙌🏻 at most once a week across the channel: assume they are already used.
-- Bold at most once in the whole post, or not at all.
+- 1 or 2 emojis in the whole post, the first of them in the first line. A post with no emoji is thrown away. 🙏🏼 and 🙌🏻 at most once a week across the channel: assume they are already used.
+- If the post is more than one line, the first line is a bold hook: emoji, then <b>the hook</b>. Bold at most once in the whole post. A single-line post can be the emoji and one sentence, with no bold.
 - Worn-out phrases, never: "quick one", "No pitch", "I reply myself", "already on gold", "while you live your day", "stuck halfway", "tap below", "nothing hidden".
 - Never end with 👇. A post without a button never points below.
 - Every post must feel different from the RECENT POSTS and from the OPENINGS USED IN THE LAST 14 DAYS: another first line, another structure, another rhythm.
@@ -150,7 +150,7 @@ AUDIENCE: beginners, mostly in South Africa and the UK. Many arrived from an ad 
 
 HARD RULES (a post that breaks one is thrown away):
 - English only. Telegram HTML only: <b>bold</b> and <i>italic</i>, nothing else. No markdown, no hashtags, no links in the text (when a post has a button, the system adds it).
-- Never an em dash or an en dash. Put a space before "?" and "!" (that's how Mathieu writes).
+- Never an em dash or an en dash. No space before "?" or "!" (English). Write "&" as "&amp;".
 - LAYOUT, AIR FIRST (Mathieu: a block of text with no space, nobody reads it). Telegram puts no space between two lines: the only air is an EMPTY line (\\n\\n). So:
   · the first line is the hook, then an EMPTY line;
   · then short blocks of 1 or 2 lines, one idea each, with an EMPTY line between every block; NEVER 3 lines of text in a row;
@@ -239,6 +239,16 @@ export const stripRisk = (t: string) => t.replace(RISK_ANY, '').replace(/\n{3,}/
 /** Plus d'ajout automatique du disclaimer (23/11/2026). hasFigure est ignoré, conservé pour les appels existants. */
 export const withRisk = (t: string, _hasFigure?: boolean) => stripRisk(t);
 
+/** Emoji en tête, et accroche en gras si le post fait plus d'une ligne. N'enlève aucune autre règle. */
+export function leadIssue(t: string): string | null {
+  const lines = t.split('\n').map((l) => l.trim()).filter(Boolean);
+  if (!lines.length) return 'the post is empty';
+  const first = lines[0];
+  if (emojisOf(first).length < 1) return 'the first line must contain an emoji: a post with no emoji is refused';
+  if (lines.length > 1 && !/<b>[^<]+<\/b>/.test(first)) return 'a post of more than one line needs a bold hook <b>…</b> on the first line';
+  return null;
+}
+
 /** Nettoie et contrôle un texte du modèle : le texte prêt, ou la raison du refus (renvoyée au modèle pour un 2e essai). */
 export function check(raw: string, o: GuardOpts): { ok: true; text: string } | { ok: false; why: string } {
   // humanize : tiret long → virgule, gras markdown retiré. Le canal est en anglais : pas d'espace avant ? et !
@@ -250,6 +260,9 @@ export function check(raw: string, o: GuardOpts): { ok: true; text: string } | {
   const wall = wallIssue(t);
   if (wall) return { ok: false, why: wall };
   if (o.tone) { const why = toneIssue(t, o.tone); if (why) return { ok: false, why }; }
+  // Le récap garde son en-tête 🔵💙 (allowHeader). Les posts du canal ont un emoji en tête,
+  // et une accroche <b> dès qu'ils font plus d'une ligne (grille v3, 27/11/2026).
+  if (!o.tone?.allowHeader) { const why = leadIssue(t); if (why) return { ok: false, why }; }
   if (/https?:\/\/|t\.me\/|\.tech\b|www\./i.test(t)) return { ok: false, why: 'no links in the text' };
   if (o.noButton && /👇|\b(?:tap|click|press)\s+(?:the\s+)?(?:button|below|here|link)\b|\bbutton below\b/i.test(t)) return { ok: false, why: 'there is no button under this post: never point below (no 👇, no "tap the button")' };
   if (PROMISE.test(t.replace(RISK, ''))) return { ok: false, why: 'it sounds like a promise of gains' };
@@ -312,9 +325,13 @@ export type TradeFacts = { direction: 'BUY' | 'SELL' | null; entry: string | nul
 
 export type Brief =
   | { kind: 'backstage'; photo: boolean }
+  | { kind: 'dubai' }
+  | { kind: 'short' }
+  | { kind: 'news' }
   | { kind: 'gold' }
   | { kind: 'qa' }
   | { kind: 'story' }
+  | { kind: 'vip_teaser' }
   | { kind: 'lesson'; card: string }
   // times : le bloc des heures du webinaire (6 fuseaux, lib/member/webinar.ts), écrit par le code à la place de {{TIMES}}
   | { kind: 'cta'; goal: string; reference: string; button: string; times?: string }
@@ -327,22 +344,35 @@ export type Brief =
 const NO_BUTTON = 'There is NO button under this post: never point below, never say "tap", "click" or "link below".';
 const BRIEFS: Record<Brief['kind'], (b: Brief) => string> = {
   // LES COULISSES (le matin, avec une vraie photo de Mathieu quand il y en a une)
-  backstage: (b) => `Write a short BEHIND-THE-SCENES post from Mathieu's day, the first post of the day. 2 or 3 short blocks (4 lines of text at most).
+  backstage: (b) => `Write a short BEHIND-THE-SCENES post from Mathieu's day. 2 or 3 short blocks (4 lines of text at most).
 ${(b as Extract<Brief, { kind: 'backstage' }>).photo ? 'It goes out with a real photo of Mathieu that you cannot see: never describe the photo, never say "this photo" or "this picture".' : 'There is no photo: text only.'}
 One small true thing about building and running Algoria (the app, the AI, the community, answering people's messages), or a light human line about the day ahead. Only what the knowledge or the context gives you: never invent a place, a person, a meeting or an event. If the LAST SESSION result is given you may mention it once with the token {{YESTERDAY}}, but it is not required. If a MAJOR EVENT is given, you may add one calm line about it.
 ${NO_BUTTON} No promise about today's results.`,
+  dubai: () => `Write a short personal post about Mathieu's day in Dubai, as if he just picked up his phone. 2 to 5 sentences, in 2 or 3 short blocks.
+Plausible and general only: coffee, catching up on messages, the office, sport, the rhythm of the city, credible weather, the time difference with Europe or the US, a goodnight from Dubai. Never invent a private fact (no name, no precise place, no anecdote you were not given).
+${NO_BUTTON} It does not sell.`,
+  short: () => `Write ONE or TWO sentences, on a single line, the way Mathieu would text while walking. One emoji at the start is enough: no bold, no second paragraph.
+A remark on the session, a nod to the VIP room, "I'm on the chart", a hello. No forecast, no amount, no link.
+${NO_BUTTON}`,
+  news: () => `Write a medium post about ONE real event from TODAY's context (MAJOR EVENT, or a fact the task explicitly gives you). Tone of someone who saw the news, not an analyst note. 2 or 3 short blocks.
+ONLY verified facts you were given. No rumour, no price target, no forecast, no "gold will". If the context has no solid event, do not invent one: write a personal line about the day instead, still with no forecast.
+${NO_BUTTON}`,
   // AVIS SUR L'OR, SANS PRÉVISION (écrit la veille : rien qui serait faux le lendemain)
   gold: () => `Write a short post with Mathieu's personal take on GOLD as a market, in plain words for people who are not traders. 2 or 3 short blocks (4 lines of text at most).
-It is written the day before it is posted: say nothing about today's or tomorrow's price. NO forecast: never where gold will go, no target, no level, no "should", no "expect". Pick ONE angle that the knowledge supports (why Algoria trades gold, why it stands aside around big news, why some days have no trade, why gold moves a lot during the day), vary from the recent posts.
+It is written the day before it is posted: say nothing about today's or tomorrow's price. NO forecast: never where gold will go, no target, no level, no "should", no "expect". If a MAJOR EVENT is given, you may mention that fact in one calm line. Otherwise pick ONE angle that the knowledge supports (why Algoria trades gold, why it stands aside around big news, why some days have no trade, why gold moves a lot during the day), vary from the recent posts.
 ${NO_BUTTON}`,
-  // UNE VRAIE QUESTION DE MEMBRE
-  qa: () => `Write a post that answers ONE question people really asked Mathieu this week (QUESTIONS PEOPLE ASKED MATHIEU THIS WEEK): how Algoria works, the app, the broker, the trading account, the setup, the copy. Never a question about results, profits, the last days, a loss, a complaint or one person's own account. If none fits, take a classic beginner question that the knowledge answers.
-Say naturally that someone asked it (vary how), rewrite the question in your own words (never a name, never their exact message), then answer it in 2 or 3 short blocks (5 lines of text at most), using ONLY facts from Mathieu's knowledge, like answering a friend.
-${NO_BUTTON} It informs, it does not sell.`,
+  // UNE QUESTION À LA COMMUNAUTÉ (pas un sondage Telegram)
+  qa: () => `Write a short post that asks the channel ONE real question, so people reply. 1 to 3 sentences. Vary the question: do not ask "where are you reading this from" every day.
+They answer Mathieu in DM at @mathieu_algoria. Say that once, plainly. No Telegram poll, no button, no link.
+Never a question about results, profits, losses, amounts or a forecast.
+${NO_BUTTON}`,
   // UNE HISTOIRE PERSO
   story: () => `Write a short PERSONAL post from Mathieu: a moment or a reason behind Algoria (why he built it, what he learned building it, what he cares about with the community). 3 short blocks at most (5 lines of text at most).
 ONLY from what MATHIEU'S KNOWLEDGE or LESSONS say about him and Algoria. Never invent a date, a place, a person, a number or an event. If the knowledge does not give a story, write a simple true reflection instead.
 ${NO_BUTTON} It does not sell.`,
+  vip_teaser: () => `Write a very short VIP teaser, 1 to 3 sentences. The point is the room: the trades, the context, the feeling of being in there. No amount, no percentage, no "you are missing gains", no promise, no invented figure.
+A single line is enough. No button, no link.
+${NO_BUTTON}`,
   // LA PÉDAGOGIE REFORMULÉE (les anciennes fiches « How it works », sans leur en-tête)
   lesson: (b) => `Explain ONE thing about how Algoria works, in Mathieu's words, as if a friend asked him. No header. Rewrite this fact card completely (new first line, new order), keep exactly its facts, add no other fact. 2 or 3 short blocks (5 lines of text at most).
 ${NO_BUTTON} It informs, it does not sell.
@@ -362,7 +392,7 @@ ${stripRisk(reference)}`;
     const f = (b as Extract<Brief, { kind: 'trade' }>).facts;
     return `Write a short first-person comment by Mathieu on a REAL trade that Algoria just closed and that was copied automatically on members' accounts. 2 or 3 short blocks (4 lines of text at most).
 FACTS (the only ones you may use): gold ${f.direction ?? ''}${f.entry && f.exit ? `, from ${f.entry} to ${f.exit}` : ''}, ${f.how}, closed at ${f.closedAt} Paris time.
-Put the token {{RESULT}} (its result at 0.10 and 0.01 lot) on its own line, exactly once; never write an amount yourself. Write it freely, the way Mathieu would comment it to friends (what the AI did, that nobody had to touch anything); never "Closed by Algoria AI", never a template.
+Put the token {{RESULT}} (its result at 0.10 and 0.01 lot) on its own line, exactly once; never write an amount yourself. Write it freely, the way Mathieu would comment it to friends. Algoria AI traded it; he watched. You may say "Algoria AI handled it from open to close". Never "Closed by Algoria AI", never "Nobody had to touch a thing", never "Losses are capped, winners run", never a template.
 ${NO_BUTTON}`;
   },
   recap: (b) => {
@@ -408,9 +438,11 @@ function optsFor(c: DayContext, b: Brief, tokens: Record<string, string>, extraO
     tone: { openings: [...c.openings, ...extraOpenings], rationedUsed: c.rationedUsed, hasButton: isCta },
     // les chiffres du webinaire (sa date, ses heures, ses 45 minutes) sont des chiffres donnés : le bonjour qui l'annonce
     // ne doit pas être refusé pour « 28 » ou « 45 » (27/10/2026, veille du premier webinaire)
-    ...(b.kind === 'backstage' || b.kind === 'morning' || b.kind === 'gold' || b.kind === 'story'
-      ? { allowedNumbers: [c.lastSession?.trades ?? -1, c.week?.trades ?? -1, ...dateNums, ...(c.webinar?.match(/\d+/g) ?? []).map(Number)], maxChars: 560 }
-      : { maxChars: 760 }),
+    ...(b.kind === 'short' || b.kind === 'vip_teaser'
+      ? { maxChars: 320 }
+      : b.kind === 'backstage' || b.kind === 'morning' || b.kind === 'gold' || b.kind === 'story' || b.kind === 'dubai' || b.kind === 'news'
+        ? { allowedNumbers: [c.lastSession?.trades ?? -1, c.week?.trades ?? -1, ...dateNums, ...(c.webinar?.match(/\d+/g) ?? []).map(Number)], maxChars: b.kind === 'news' ? 760 : 560 }
+        : { maxChars: 760 }),
   };
 }
 
@@ -664,7 +696,7 @@ export function bubbleUser(c: DayContext, hits: EcoHit[], n: number): string {
 
 TASK:
 Write ${n} round Telegram video notes (the round video bubble, not a voice message and not a landscape video). Mathieu films each one himself, face centred, eyes on the camera. A video note is at most 60 seconds.
-He reads this brief at 11:30 Dubai and posts each note at its own time. You do NOT choose when a note is published.
+He reads this brief at 08:00 Dubai and posts each note at its own time. You do NOT choose when a note is published.
 
 For each bubble:
 - theme: short French label (Vie à Dubaï, Entrepreneuriat, Algoria, Or et marché, Discipline, Leadership, Citation, Coulisses). At most one "Or et marché" unless the calendar has a release.
