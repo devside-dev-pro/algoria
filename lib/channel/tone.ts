@@ -69,7 +69,7 @@ export function toneIssue(t: string, c: ToneContext = {}): string | null {
   const bolds = (t.match(/<b>/g) ?? []).length;
   if (bolds > 1) return 'bold at most once in the whole post';
   const em = emojisOf(t);
-  if (em.length > MAX_EMOJIS) return `${em.length} emojis: use ${MAX_EMOJIS} at most, zero is fine`;
+  if (em.length > MAX_EMOJIS) return `${em.length} emojis: use ${MAX_EMOJIS} at most, one of them in the first line`;
   for (const r of RATIONED) {
     const n = (plain(t).match(r.re) ?? []).length;
     if (n > 1 || (n && c.rationedUsed?.has(r.key))) return `${r.label} was already used this week: do not use it`;

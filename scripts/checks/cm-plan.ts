@@ -4,12 +4,11 @@
 // La refonte du CM (10/11/2026) : le plan du jour (4 à 5 posts, jamais deux formats identiques de suite, espacement),
 // le filtre des tournures interdites et du guide de ton, l'anti-répétition sur les premières lignes, la phrase de risque,
 // le sondage, le trade commenté de secours et le choix des photos. Aucun appel réseau, aucune base.
-import { buildDayPlan, hasConsecutiveRepeat, MIN_GAP_MIN, WINDOWS } from '../../lib/channel/plan';
+import { buildDayPlan, dubaiTimeMs, MIN_GAP_MIN, planIssues, WRITTEN_MIN, WRITTEN_MAX } from '../../lib/channel/plan';
 import { emojisOf, firstLine, similarity, toneIssue } from '../../lib/channel/tone';
 import { check as guard, checkPoll, stripRisk, withRisk } from '../../lib/channel/writer';
 import { guardTrade, tradeFallback } from '../../lib/channel/cm';
 import { pickFresh } from '../../lib/channel/photos';
-import { tradingTimeMs } from '../../lib/display/tradingDay';
 
 let failed = 0;
 function check(name: string, ok: boolean, detail?: string): void {
@@ -21,54 +20,41 @@ function check(name: string, ok: boolean, detail?: string): void {
 const seeded = (seed: number) => () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 const RISK = "Trading involves risk. Past results don't guarantee future results.";
 
-// ── LE PLAN ──────────────────────────────────────────────────────────────────────────────────────────
+// ── LE PLAN (grille v3 : 10 ou 11 posts écrits, heures de Dubaï) ─────────────────────────────────────
 {
-  const days = ['2026-11-09', '2026-11-10', '2026-11-11', '2026-11-12', '2026-11-13', '2026-11-14', '2026-11-15'];
-  let bad = { count: 0, repeat: 0, gap: 0, window: 0, cta: 0, ctaAdj: 0, first: 0, tradeWeekend: 0, early: 0, dup: 0 };
+  const days = ['2026-11-23', '2026-11-24', '2026-11-25', '2026-11-26', '2026-11-27', '2026-11-28', '2026-11-29'];
+  let bad = { count: 0, quota: 0, gap: 0, hour: 0, cta: 0 };
   const minutes = new Map<string, Set<number>>();
   let prevKind: string | null = null;
   for (let n = 0; n < 2000; n++) {
     const day = days[n % days.length];
-    const weekend = ['2026-11-14', '2026-11-15'].includes(day);
+    const weekend = ['2026-11-28', '2026-11-29'].includes(day);
     const rand = seeded(n + 1);
-    const plan = buildDayPlan({ day, weekend, timeMs: (h) => tradingTimeMs(day, h), rand, prevKind, trades: !weekend, ...(n % 9 === 0 ? { ctas: 2 as const } : {}) });
+    const plan = buildDayPlan({ day, weekend, timeMs: (h) => dubaiTimeMs(day, h), rand, prevKind, trades: !weekend, ...(n % 9 === 0 ? { ctas: 2 as const } : {}) });
     const kinds = plan.map((p) => p.kind);
-    if (plan.length < 4 || plan.length > 5) bad.count++;
-    if (hasConsecutiveRepeat(kinds, prevKind)) bad.repeat++;
+    if (plan.length < WRITTEN_MIN || plan.length > WRITTEN_MAX) bad.count++;
+    if (planIssues(plan, { weekend, trades: !weekend, prevKind }).length) bad.quota++;
     for (let i = 1; i < plan.length; i++) if (plan[i].at - plan[i - 1].at < MIN_GAP_MIN * 60_000) bad.gap++;
-    const wins = WINDOWS[weekend ? 'weekend' : 'weekday'];
-    if (plan.some((p) => p.at < tradingTimeMs(day, wins[0][0]) || p.at > tradingTimeMs(day, wins[wins.length - 1][1]))) bad.window++;
+    if (plan.some((p) => new Date(p.at).toLocaleTimeString('en-GB', { minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Dubai' }) === '00')) bad.hour++;
     const ctas = kinds.filter((k) => k === 'cta').length;
     if (ctas < 1 || ctas > 2) bad.cta++;
-    if (kinds.some((k, i) => k === 'cta' && kinds[i + 1] === 'cta')) bad.ctaAdj++;
-    if (kinds[0] !== 'backstage') bad.first++;
-    if (weekend && kinds.includes('trade')) bad.tradeWeekend++;
-    if (kinds.indexOf('trade') >= 0 && plan[kinds.indexOf('trade')].at < tradingTimeMs(day, '13:30')) bad.early++;
-    if (new Set(kinds.filter((k) => k !== 'cta')).size !== kinds.filter((k) => k !== 'cta').length) bad.dup++;
     plan.forEach((p) => { const k = `${day.slice(8)}:${p.slot}`; if (!minutes.has(k)) minutes.set(k, new Set()); minutes.get(k)!.add(p.at); });
     prevKind = kinds[kinds.length - 1];
   }
-  check('plan : toujours 4 ou 5 posts', bad.count === 0, String(bad.count));
-  check('plan : jamais deux formats identiques de suite (veille comprise)', bad.repeat === 0, String(bad.repeat));
-  check(`plan : au moins ${MIN_GAP_MIN} min entre deux posts (place aux bulles de Mathieu)`, bad.gap === 0, String(bad.gap));
-  check('plan : toutes les heures dans les fenêtres', bad.window === 0, String(bad.window));
+  check('plan : toujours 10 ou 11 posts écrits', bad.count === 0, String(bad.count));
+  check('plan : quotas v3 (kinds, 2 CTA, pas de trade le week-end, ouverture différente de la veille)', bad.quota === 0, String(bad.quota));
+  check(`plan : au moins ${MIN_GAP_MIN} min entre deux posts écrits`, bad.gap === 0, String(bad.gap));
+  check('plan : jamais à l\'heure pile (Dubaï)', bad.hour === 0, String(bad.hour));
   check('plan : 1 ou 2 CTA (2 boutons par jour au plus)', bad.cta === 0, String(bad.cta));
-  check('plan : jamais deux CTA collés', bad.ctaAdj === 0, String(bad.ctaAdj));
-  check('plan : les coulisses ouvrent la journée', bad.first === 0, String(bad.first));
-  check('plan : pas de trade commenté le week-end', bad.tradeWeekend === 0, String(bad.tradeWeekend));
-  check('plan : pas de trade commenté avant 13h30', bad.early === 0, String(bad.early));
-  check('plan : au plus un post de chaque format (hors CTA)', bad.dup === 0, String(bad.dup));
-  // le vrai hasard : pour un même jour et un même créneau, les heures changent d'un tirage à l'autre (l'ancien jitter
-  // donnait toujours la même, et glissait de −2 min par jour)
-  check('plan : heures vraiment tirées (≥ 20 heures différentes par créneau)', [...minutes.values()].every((v) => v.size >= 20), [...minutes.entries()].map(([k, v]) => `${k}=${v.size}`).slice(0, 5).join(' '));
-  const all = buildDayPlan({ day: '2026-11-10', weekend: false, timeMs: (h) => tradingTimeMs('2026-11-10', h), rand: seeded(7), trades: true, count: 5 });
-  check('plan : 5 posts si demandé', all.length === 5);
+  check('plan : heures vraiment tirées (≥ 5 minutes différentes par créneau)', [...minutes.values()].every((v) => v.size >= 5), [...minutes.entries()].filter(([, v]) => v.size < 5).map(([k, v]) => `${k}=${v.size}`).join(' '));
+  const all = buildDayPlan({ day: '2026-11-25', weekend: false, timeMs: (h) => dubaiTimeMs('2026-11-25', h), rand: seeded(7), trades: true, count: 11 });
+  check('plan : 11 posts si demandé', all.length === 11);
   check('plan : heures à la minute ronde', all.every((p) => p.at % 60_000 === 0));
-  const noTrade = buildDayPlan({ day: '2026-11-10', weekend: false, timeMs: (h) => tradingTimeMs('2026-11-10', h), rand: seeded(3), trades: false });
+  const noTrade = buildDayPlan({ day: '2026-11-25', weekend: false, timeMs: (h) => dubaiTimeMs('2026-11-25', h), rand: seeded(3), trades: false });
   check('plan : cartes de gain coupées → pas de trade commenté', !noTrade.some((p) => p.kind === 'trade'));
   const formats = new Set<string>();
-  for (let n = 0; n < 300; n++) buildDayPlan({ day: '2026-11-10', weekend: false, timeMs: (h) => tradingTimeMs('2026-11-10', h), rand: seeded(n), trades: true }).forEach((p) => formats.add(p.kind));
-  check('plan : les 8 formats sortent tous', ['backstage', 'gold', 'qa', 'story', 'trade', 'poll', 'lesson', 'cta'].every((f) => formats.has(f)), [...formats].join(','));
+  for (let n = 0; n < 40; n++) buildDayPlan({ day: days[n % 5], weekend: false, timeMs: (h) => dubaiTimeMs(days[n % 5], h), rand: seeded(n), trades: true, count: 11 }).forEach((p) => formats.add(p.kind));
+  check('plan : les formats v3 sortent', ['backstage', 'dubai', 'short', 'news', 'gold', 'qa', 'story', 'vip_teaser', 'trade', 'lesson', 'cta'].every((f) => formats.has(f)), [...formats].join(','));
 }
 
 // ── LE FILTRE DES INTERDITS ET DU TON ─────────────────────────────────────────────────────────────────
@@ -130,9 +116,9 @@ const RISK = "Trading involves risk. Past results don't guarantee future results
 // ── LA PHRASE DE RISQUE ─────────────────────────────────────────────────────────────────────────────
 {
   const o = { tokens: { YESTERDAY: '+$2.10 at 0.01 lot · +$21 at 0.10 lot' }, noButton: true, allowedUsd: [] as number[], autoRisk: true };
-  const withFig = guard('Yesterday went well.\n\n{{YESTERDAY}}', o);
+  const withFig = guard('📊 <b>Yesterday went well</b>\n\n{{YESTERDAY}}', o);
   check('risque : plus jamais ajouté automatiquement, même avec un chiffre', withFig.ok && !withFig.text.includes('Trading involves risk') && withFig.text.includes('Yesterday went well'), withFig.ok ? withFig.text : withFig.why);
-  const noFig = guard(`The app is free.\n\n<i>${RISK}</i>`, o);
+  const noFig = guard(`📱 <b>The app is free</b>\n\n<i>${RISK}</i>`, o);
   check('risque : retiré d\'un post sans chiffre', noFig.ok && !noFig.text.includes('Trading involves risk'), noFig.ok ? noFig.text : noFig.why);
   check('risque : withRisk ne rajoute plus la phrase', (withRisk(`x\n\n${RISK}`, true).match(/Trading involves risk/g) ?? []).length === 0);
   check('risque : stripRisk retire la version courte', !stripRisk('a\n\nTrading involves risk.').includes('risk'));

@@ -104,7 +104,7 @@ test('resolvePublishPhoto recolles the brand banner on a marked lesson/story/cta
 test('withRisk and autoRisk never add the Trading involves risk disclaimer', () => {
   assert.doesNotMatch(withRisk('Yesterday went well.\n\n+$21 at 0.10 lot', true), /Trading involves risk/);
   assert.equal(withRisk(`x\n\n<i>${CM_RISK}</i>`, true), 'x');
-  const figured = check('Yesterday went well.\n\n{{YESTERDAY}}', {
+  const figured = check('📊 <b>Yesterday went well</b>\n\n{{YESTERDAY}}', {
     tokens: { YESTERDAY: '+$2.10 at 0.01 lot · +$21 at 0.10 lot' },
     noButton: true,
     allowedUsd: [],

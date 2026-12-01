@@ -5,10 +5,11 @@
 // 26/11/2026, Mathieu : « fait en sorte que tout les jours je fasse 4 bulles vidéos, meme si il faut
 // m'envoyer des rappelles je doit me forcer, c'est ce qui convertie le plus ».
 //
-//   · À 11:30 Dubaï, tous les jours, UN message (découpé seulement s'il dépasse 4096 caractères, avec
-//     « (suite) ») et exactement 4 video notes : sujet, pourquoi aujourd'hui, heure de Dubaï (jamais
-//     avant 13:00, 30 min des autres posts), durée (60 s max), cadrage, accroche, points, fin avec
-//     @mathieu_algoria. Le texte vient du CM (lib/channel/writer.ts).
+//   · À 08:00 Dubaï, tous les jours, UN message (découpé seulement s'il dépasse 4096 caractères, avec
+//     « (suite) ») et exactement 4 video notes : sujet, pourquoi aujourd'hui, heure de Dubaï
+//     (fenêtres ~09:50, 12:40, 17:05, 21:35 en semaine, décalées, 20 min des posts écrits),
+//     durée (60 s max), cadrage, accroche, points, fin avec @mathieu_algoria.
+//     Le texte vient du CM (lib/channel/writer.ts). Le message part avant la première bulle.
 //   · Un rappel ~30 min avant chaque bulle, puis UNE relance si aucune video note du canal source n'a
 //     été vue pour ce créneau. Idempotent d'un passage de cron à l'autre (remind_sent_at, chase_sent_at).
 //   · La publication est le channel_post.video_note déjà reçu par /api/telegram (allowed_updates inchangé,
@@ -20,6 +21,7 @@
 // Les DM vont seulement aux admins.
 
 import { adminTgIds } from '@/lib/member/notifyOwner';
+import { BUBBLE_GAP_MIN, BUBBLE_WINDOWS, dubaiTimeMs } from './plan';
 import { dayContext, writeBubbleScripts, type BubbleScript } from './writer';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -75,11 +77,11 @@ export type BubbleRow = {
 };
 
 const TZ = 'Asia/Dubai';
-export const PROG_AT = '11:30'; // tous les jours, week-end compris
-export const SLOT_MIN = '13:00';
-export const SLOT_GAP_MIN = 30;
-export const SLOT_PREF = ['13:00', '15:30', '18:00'] as const;
-const SLOT_PREF4 = ['13:00', '16:00', '18:30', '21:00'] as const;
+export const PROG_AT = '08:00'; // avant la première bulle (~09:50), tous les jours, week-end compris
+export const SLOT_MIN = '09:20';
+export const SLOT_GAP_MIN = BUBBLE_GAP_MIN;
+/** Ancres de la grille (le tirage du jour est décalé dans la fenêtre, jamais à l'heure pile). */
+export const SLOT_PREF = ['09:50', '12:40', '17:05', '21:35'] as const;
 /** Plafond d'un message Telegram. On reste en dessous : le HTML du titre compte dans les 4096. */
 export const TELEGRAM_TEXT_MAX = 4096;
 /** Consigne commune : video note ronde, pas un vocal, pas une vidéo paysage. */
@@ -122,7 +124,7 @@ export const progAtFor = (_weekday?: number) => PROG_AT;
 
 const atHm = (day: string, hm: string) => Date.parse(`${day}T${hm}:00+04:00`);
 
-/** Premier passage du cron dans la fenêtre [11:30, 13:00) Dubaï, tous les jours. */
+/** Premier passage du cron dans la fenêtre [08:00, 09:30) Dubaï, tous les jours. */
 export function inProgWindow(now: { day: string; weekday: number; ms: number }): boolean {
   const start = atHm(now.day, PROG_AT);
   return now.ms >= start && now.ms < start + PROG_WINDOW_MS;
@@ -163,26 +165,43 @@ export function slotGrid(minHm = SLOT_MIN, maxHm = '22:00', stepMin = 30): strin
   return out;
 }
 
-/** 3 créneaux Dubaï (13:00 / 15:30 / 18:00) ou 4 (13:00 / 16:00 / 18:30 / 21:00). Jamais avant 13:00, 30 min d'écart. */
-export function pickBubbleSlots(day: string, occupiedIso: string[], count = 3): string[] {
+const bubbleHash = (s: string) => {
+  let h = 2166136261;
+  for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  return h >>> 0;
+};
+
+const hmOf = (ms: number) => new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: TZ });
+
+const isWeekendDay = (day: string) => [0, 6].includes(new Date(`${day}T12:00:00Z`).getUTCDay());
+
+/** 4 créneaux dans les fenêtres v3 (3 si on n'en demande que 3). Jamais à l'heure pile, 20 min des posts et des autres bulles. */
+export function pickBubbleSlots(day: string, occupiedIso: string[], count = 4): string[] {
+  const wins = BUBBLE_WINDOWS[isWeekendDay(day) ? 'weekend' : 'weekday'].slice(0, count);
   const occ = occupiedIso.map((s) => Date.parse(s)).filter(Number.isFinite);
-  const seen = new Set<string>();
-  const ordered: string[] = [];
-  const pref = count >= 4 ? SLOT_PREF4 : SLOT_PREF;
-  for (const hm of [...pref, ...slotGrid()]) {
-    if (hm < SLOT_MIN || seen.has(hm)) continue;
-    seen.add(hm);
-    ordered.push(hm);
-  }
+  const pickedMs: number[] = [];
   const picked: string[] = [];
-  for (const hm of ordered) {
-    const ms = atHm(day, hm);
-    if (occ.some((o) => timesConflict(o, ms))) continue;
-    if (picked.some((p) => timesConflict(atHm(day, p), ms))) continue;
-    picked.push(hm);
-    if (picked.length === count) break;
-  }
-  return picked.sort();
+  wins.forEach((win, i) => {
+    const a = dubaiTimeMs(day, win.start);
+    const b = dubaiTimeMs(day, win.end);
+    const mins = Math.max(1, Math.round((b - a) / 60_000));
+    const skew = bubbleHash(`${day}:b${i}`) % (mins + 1);
+    let chosen: number | null = null;
+    for (let step = 0; step <= mins; step++) {
+      const at = a + ((step + skew) % (mins + 1)) * 60_000;
+      if (at < a || at > b) continue;
+      const hm = hmOf(at);
+      if (hm.endsWith(':00') || hm < SLOT_MIN) continue;
+      if (occ.some((o) => timesConflict(o, at))) continue;
+      if (pickedMs.some((p) => timesConflict(p, at))) continue;
+      chosen = at;
+      break;
+    }
+    if (chosen == null) return;
+    pickedMs.push(chosen);
+    picked.push(hmOf(chosen));
+  });
+  return picked;
 }
 
 export function occupiedScheduledAt(posts: Array<{ id: number; scheduled_at?: string | null; status?: string }>, exceptId?: number): string[] {
@@ -253,7 +272,7 @@ export function formatBubbleBlock(r: BubbleRow, n: number): string {
   return [`<b>${esc(head)}</b>`, `<b>Cadrage :</b> video note ronde, regard caméra, 60 s max.`, ...spokenLines(r, true)].join('\n');
 }
 
-const BRIEF_INTRO = `<b>🎥 Bulles vidéo à poster aujourd'hui</b>\n${VIDEO_NOTE_CUE}\nPrépare-les dans l'ordre. Chacune est publiée à l'heure indiquée (Dubaï), jamais avant 13:00. Un rappel part 30 min avant.`;
+const BRIEF_INTRO = `<b>🎥 Bulles vidéo à poster aujourd'hui</b>\n${VIDEO_NOTE_CUE}\nPrépare-les dans l'ordre. Chacune est publiée à l'heure indiquée (Dubaï), au moins 20 min après un post écrit. Un rappel part 30 min avant.`;
 const BRIEF_SUITE = `<b>🎥 Bulles vidéo (suite)</b>\n${VIDEO_NOTE_CUE}\n\n`;
 
 /** Découpe sur les limites de bulles. Une bulle plus longue que la limite est coupée entre deux lignes. */
