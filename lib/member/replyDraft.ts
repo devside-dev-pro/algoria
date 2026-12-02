@@ -974,7 +974,9 @@ async function attempt(i: DraftInput, retry: string | null): Promise<{ draft: Dr
         // Le texte corrigé ne passe pas un garde-fou déjà là : on n'envoie pas le mensonge à la place.
         if (guard) return { draft: null, issue: guard, partial };
       }
-      const text = biz ? fixed : `${fixed}\n\n${SIGNATURE[loc]}`;
+      // Trades vus ou lecture impossible : on parle déjà à la première personne, sans renvoyer vers Mathieu.
+      const asHim = silence.status === 'traded' || silence.status === 'unread';
+      const text = biz || asHim ? fixed : `${fixed}\n\n${SIGNATURE[loc]}`;
       return { draft: { ...judged.draft, text }, issue: null, partial };
     }
     return { ...judged, partial };

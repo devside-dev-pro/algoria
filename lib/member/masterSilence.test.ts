@@ -75,52 +75,75 @@ test('aucun trade du maître : le texte « no clean setup » reste (comportement
   assert.equal(correctMissingTradeReply(FAQ_LINES.faq_not_copying_yet, look, 'en'), FAQ_LINES.faq_not_copying_yet);
 });
 
-test('trades récents : plus jamais « no clean setup », @mathieu_algoria, pas de t.me ni de gain', () => {
+const NO_REDIRECT = /@mathieu_algoria|contact Mathieu|\bMathieu\b|t\.me\//i;
+
+function assertCopyQuestions(out: string) {
+  assert.match(out, /Market Watch/);
+  assert.match(out, /Standard/);
+  assert.match(out, /Raw|ECN/);
+  assert.match(out, /investor|investisseur/);
+  assert.match(out, /KYC/);
+  assert.match(out, /I['’]ll check (?:your|the) copy|je vais vérifier (?:ta|la) copie|controller[oò] la copia/i);
+  assert.doesNotMatch(out, /send (?:me )?(?:your|the) password|envoie[- ]moi (?:ton|le) mot de passe|donne[- ]moi (?:ton|le) mot de passe/i);
+}
+
+test('trades récents : plus de « no clean setup », première personne, pas de redirection', () => {
   const look = traded(['2026-11-30 18:04 UTC', '2026-12-01 10:00 UTC']);
   for (const [lie, lang] of [[LIE_EN, 'en'], [LIE_FR, 'fr']] as const) {
     const out = correctMissingTradeReply(lie, look, lang);
     assert.equal(claimsNoSetup(out), false, out);
     assert.equal(claimsCopyWorked(out), false, out);
-    assert.match(out, /@mathieu_algoria/);
-    assert.doesNotMatch(out, /t\.me\/|password|mot de passe|\$\d|you will (?:make|earn)|guaranteed|pnl/i);
+    assert.doesNotMatch(out, NO_REDIRECT);
+    assert.doesNotMatch(out, /no clean setup|\$\d|you will (?:make|earn)|guaranteed|pnl/i);
     assert.match(out, /2026-11-30 18:04 UTC/);
+    assertCopyQuestions(out);
     assert.equal(replyTextIssue(out, { ...guardOpts, userText: 'No trades yet on my account' }), null, out);
   }
   assert.match(correctMissingTradeReply(LIE_EN, look, 'en'), /did take trades on gold/);
   assert.match(correctMissingTradeReply(LIE_FR, look, 'fr'), /a bien pris des trades/);
+  assert.match(correctMissingTradeReply(LIE_FR, look, 'fr'), /Je vais vérifier ta copie/);
   assert.doesNotMatch(correctMissingTradeReply(LIE_FR, look, 'fr'), /pas de trade|no trade|clean setup|attend un setup/i);
+  const it = copyCheckReply('it', ['2026-12-01 10:00 UTC']);
+  assert.equal(claimsNoSetup(it), false);
+  assert.doesNotMatch(it, NO_REDIRECT);
+  assert.equal(replyTextIssue(it, { ...guardOpts, userText: 'Non ho nessun trade' }), null, it);
 });
 
-test('lecture impossible : pas de « no setup », orientation vers @mathieu_algoria', () => {
+test('lecture impossible : pas de « no setup », pas de redirection, mêmes questions', () => {
   const look: SilenceLook = { status: 'unread' };
   for (const [lie, lang] of [[LIE_EN, 'en'], [LIE_FR, 'fr']] as const) {
     const out = correctMissingTradeReply(lie, look, lang);
+    assert.equal(out, unreadReply(lang));
     assert.equal(claimsNoSetup(out), false, out);
     assert.equal(claimsCopyWorked(out), false, out);
-    assert.match(out, /@mathieu_algoria/);
-    assert.doesNotMatch(out, /t\.me\//);
+    assert.doesNotMatch(out, NO_REDIRECT);
+    assertCopyQuestions(out);
     assert.equal(replyTextIssue(out, { ...guardOpts, userText: 'Why no trade on my MT5?' }), null, out);
   }
   assert.equal(claimsNoSetup(unreadReply('en')), false);
   assert.equal(claimsNoSetup(unreadReply('fr')), false);
-  assert.equal(claimsNoSetup(copyCheckReply('it', ['2026-12-01 10:00 UTC'])), false);
 });
 
-test('une réponse qui reconnaît les trades et la copie est gardée', () => {
+test('une réponse complète est gardée, une redirection vers Mathieu est remplacée', () => {
   const look = traded(['2026-12-01 10:00 UTC']);
-  const good = 'Algoria did take trades on gold (2026-12-01 10:00 UTC). If you do not see them on your MT5, the copy needs a check. Message Mathieu: @mathieu_algoria';
+  const good = copyCheckReply('en', ['2026-12-01 10:00 UTC']);
   assert.equal(correctMissingTradeReply(good, look, 'en'), good);
-  const link = `${good.replace('@mathieu_algoria', 'https://t.me/mathieu_algoria')}`;
-  assert.match(correctMissingTradeReply(link, look, 'en'), /@mathieu_algoria/);
-  assert.doesNotMatch(correctMissingTradeReply(link, look, 'en'), /t\.me\//);
+  const redirected = `${good} Contact Mathieu @mathieu_algoria`;
+  const fixed = correctMissingTradeReply(redirected, look, 'en');
+  assert.equal(fixed, good);
+  assert.doesNotMatch(fixed, NO_REDIRECT);
+  assert.doesNotMatch(fixed, /no clean setup/i);
 });
 
 test('le fait injecté ne porte ni montant ni consigne que le modèle pourrait recopier comme « pas de trade » envoyable telle quelle', () => {
   const note = masterActivityNote(traded(['2026-12-01 10:00 UTC']));
   assert.match(note, /DID take trades/);
-  assert.doesNotMatch(note, /\$\d|\bpnl\b/i);
+  assert.match(note, /I'll check your copy/);
+  assert.doesNotMatch(note, /\$\d|\bpnl\b|@mathieu_algoria|contact Mathieu/i);
+  const missed = masterActivityNote({ status: 'unread' });
+  assert.match(missed, /could not be read/);
+  assert.doesNotMatch(missed, /@mathieu_algoria|contact Mathieu/i);
   assert.match(masterActivityNote({ status: 'quiet', strategy: 2, sinceIso: '2026-11-30T12:00:00.000Z' }), /none in this window/);
-  assert.match(masterActivityNote({ status: 'unread' }), /could not be read/);
 });
 
 test('lecture : trades récents, table vide, erreur, et silence hors sujet', async () => {
@@ -129,16 +152,19 @@ test('lecture : trades récents, table vide, erreur, et silence hors sujet', asy
   assert.equal(hit?.status, 'traded');
   const line = await notCopyingLine({ db: dbFor({ trades: [xau] }), text: 'No trades yet on my account', tgId: 2182, now: NOW });
   assert.equal(claimsNoSetup(line), false);
-  assert.match(line, /@mathieu_algoria/);
+  assert.doesNotMatch(line, NO_REDIRECT);
+  assert.doesNotMatch(line, /no clean setup|contact Mathieu/i);
   assert.match(line, /2026-12-01 10:00 UTC/);
+  assertCopyQuestions(line);
 
   const quiet = await notCopyingLine({ db: dbFor({ trades: [] }), text: 'No trades yet on my account', now: NOW });
   assert.equal(quiet, FAQ_LINES.faq_not_copying_yet);
 
   const down = await notCopyingLine({ db: dbFor({ tradeError: true }), text: 'Je ne vois aucun trade', tgId: 2182, now: NOW });
   assert.equal(claimsNoSetup(down), false);
-  assert.match(down, /@mathieu_algoria/);
-  assert.match(down, /Écris à Mathieu/);
+  assert.doesNotMatch(down, NO_REDIRECT);
+  assert.match(down, /Je vais vérifier ta copie/);
+  assertCopyQuestions(down);
 
   const seen: string[] = [];
   const skip = await loadMasterSilence({ db: dbFor({ seen, trades: [xau] }), text: "What's the minimum deposit?", now: NOW });

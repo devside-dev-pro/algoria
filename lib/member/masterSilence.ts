@@ -6,14 +6,14 @@
 // la ligne FAQ figée `faq_not_copying_yet`. On lit la table AVANT de l'affirmer.
 //
 // On ne voit pas les deals des copieurs : on ne dit jamais que le membre a reçu le trade, ni que sa
-// copie fonctionne. Pas de mot de passe, pas de gain. @mathieu_algoria s'écrit en texte, jamais en t.me.
+// copie fonctionne. Le bot parle déjà comme Mathieu : pas de redirection vers lui. On ne demande
+// jamais le mot de passe, seulement s'il faut refaire la connexion dans l'app. Pas de gain.
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { FAQ_LINES } from './faqVoice';
 import { LIVE_STRATEGY } from './maintenance';
 import { sdb } from './server';
 
 export const RECENT_MS = 48 * 60 * 60 * 1000;
-export const MATHIEU_HANDLE = '@mathieu_algoria';
 
 export type ReplyLang = 'en' | 'fr' | 'it';
 
@@ -120,22 +120,53 @@ export function judgeMasterRows(rows: MasterTradeRow[], o: { strategy: number; s
   return { status: 'quiet', strategy, sinceIso };
 }
 
+/** Le bot est déjà Mathieu : aucune redirection vers lui, ni vers un autre humain. */
+export function redirectsAway(text: string): boolean {
+  return /mathieu/i.test(text) || /t\.me\//i.test(text) || /\bcontact(?:er)?\s+(?:me|us|support)\b/i.test(text);
+}
+
+/** Capture, type de compte, mot de passe principal (jamais le secret), KYC. Première personne. */
+function hasCopyChecklist(text: string): boolean {
+  const shot = /market\s*watch/i.test(text) && /screenshot|capture/i.test(text);
+  const kind = /standard/i.test(text) && /raw|ecn/i.test(text);
+  const pwd = /investor|investisseur/i.test(text) && /main password|mot de passe principal|password principale/i.test(text);
+  const app = /\bin the app\b|dans l['’]app|nell['’]app/i.test(text);
+  const kyc = /\bkyc\b/i.test(text);
+  const check = /I['’]ll check (?:your|the) copy|je vais vérifier (?:ta|la) copie|controller[oò] la (?:tua )?copia/i.test(text);
+  return shot && kind && pwd && app && kyc && check;
+}
+
 function acknowledgesMaster(text: string): boolean {
-  if (claimsNoSetup(text) || claimsCopyWorked(text) || /t\.me\//i.test(text)) return false;
+  if (claimsNoSetup(text) || claimsCopyWorked(text) || redirectsAway(text)) return false;
   const hasTrades = /\b(?:did take|has taken|took|a bien pris|a pris des|ha preso)\b/i.test(text);
-  const hasCopy = /\b(?:copy|copie|copia)\b/i.test(text);
-  return hasTrades && hasCopy && text.includes(MATHIEU_HANDLE);
+  return hasTrades && hasCopyChecklist(text);
+}
+
+/** Les questions, à la première personne. Pas de délai, pas de « je suis en train de vérifier ». */
+function copyQuestions(lang: ReplyLang): string {
+  switch (lang) {
+    case 'fr':
+      return `Je vais vérifier ta copie. Envoie-moi une capture de ton Market Watch MT5, et dis-moi si le compte est Standard ou Raw/ECN. Confirme que la connexion a utilisé ton mot de passe principal, pas le mot de passe investisseur. Si c'était l'accès investisseur, refais la connexion dans l'app avec le mot de passe principal. Vérifie aussi que le KYC est validé chez ton broker.`;
+    case 'it':
+      return `Controllerò la copia. Mandami uno screenshot del Market Watch MT5 e dimmi se il conto è Standard o Raw/ECN. Conferma che la connessione ha usato la password principale, non quella investor. Se era l'accesso investor, rifai la connessione nell'app con la password principale. Controlla anche che il KYC sia validato dal broker.`;
+    case 'en':
+      return `I'll check your copy. Send me a screenshot of your MT5 Market Watch, and tell me if the account is Standard or Raw/ECN. Confirm the connection used your main password, not the investor one. If it was the investor access, reconnect in the app with the main password. Also check that KYC is approved at your broker.`;
+    default: {
+      const _n: never = lang;
+      return _n;
+    }
+  }
 }
 
 export function copyCheckReply(lang: ReplyLang, times: string[]): string {
   const when = times.length ? ` (${times.join(', ')})` : '';
   switch (lang) {
     case 'fr':
-      return `Algoria a bien pris des trades sur l'or${when}. Si tu ne les vois pas sur ton MT5, la copie de ton compte doit être vérifiée. Écris à Mathieu, c'est lui qui s'en occupe : ${MATHIEU_HANDLE}`;
+      return `Algoria a bien pris des trades sur l'or${when}. ${copyQuestions('fr')}`;
     case 'it':
-      return `Algoria ha preso dei trade sull'oro${when}. Se non li vedi sul tuo MT5, la copia del tuo conto va controllata. Scrivi a Mathieu, se ne occupa lui: ${MATHIEU_HANDLE}`;
+      return `Algoria ha preso dei trade sull'oro${when}. ${copyQuestions('it')}`;
     case 'en':
-      return `Algoria did take trades on gold${when}. If you do not see them on your MT5, the copy on your account needs a check. Message Mathieu, he handles that: ${MATHIEU_HANDLE}`;
+      return `Algoria did take trades on gold${when}. ${copyQuestions('en')}`;
     default: {
       const _n: never = lang;
       return _n;
@@ -144,18 +175,7 @@ export function copyCheckReply(lang: ReplyLang, times: string[]): string {
 }
 
 export function unreadReply(lang: ReplyLang): string {
-  switch (lang) {
-    case 'fr':
-      return `Je ne peux pas confirmer les trades d'Algoria d'ici, donc je ne devine pas. Écris à Mathieu, il peut regarder la copie de ton compte : ${MATHIEU_HANDLE}`;
-    case 'it':
-      return `Non posso confermare i trade di Algoria da qui, quindi non indovino. Scrivi a Mathieu, può guardare la copia del tuo conto: ${MATHIEU_HANDLE}`;
-    case 'en':
-      return `I can't confirm Algoria's trades from here, so I won't guess. Message Mathieu, he can look at the copy on your account: ${MATHIEU_HANDLE}`;
-    default: {
-      const _n: never = lang;
-      return _n;
-    }
-  }
+  return copyQuestions(lang);
 }
 
 /** Réponse qui part vraiment. `null` n'arrive pas : le texte d'origine est renvoyé tel quel quand il est honnête. */
@@ -166,7 +186,7 @@ export function correctMissingTradeReply(text: string, look: SilenceLook, lang: 
     case 'traded':
       return acknowledgesMaster(text) ? text : copyCheckReply(lang, look.times);
     case 'unread':
-      return claimsNoSetup(text) || claimsCopyWorked(text) ? unreadReply(lang) : text;
+      return hasCopyChecklist(text) && !claimsNoSetup(text) && !claimsCopyWorked(text) && !redirectsAway(text) ? text : unreadReply(lang);
     default: {
       const _n: never = look;
       return _n;
@@ -178,11 +198,11 @@ export function correctMissingTradeReply(text: string, look: SilenceLook, lang: 
 export function masterActivityNote(look: SilenceLook): string {
   switch (look.status) {
     case 'traded':
-      return `MASTER TRADES (table trades, strategy S${look.strategy}, since ${look.sinceIso}, gold): Algoria DID take trades. UTC times: ${look.times.join(', ')}. Do NOT say there was no trade, no setup, a quiet day, or that Algoria is waiting for a setup. Acknowledge these trades. Times are allowed. Never a profit, a loss, or a lot result. If the member does not see them on their own MT5, their copy needs a check. Point them to Mathieu as the text ${MATHIEU_HANDLE}, never a t.me link. Never say the trade arrived on their account or that their copy works. Never ask for a password. Reply in the member's language.`;
+      return `MASTER TRADES (table trades, strategy S${look.strategy}, since ${look.sinceIso}, gold): Algoria DID take trades. UTC times: ${look.times.join(', ')}. You already speak as the person they are talking to, first person. Acknowledge these trades. Times are allowed. Never a profit, a loss, or a lot result. Say you will check their copy ("I'll check your copy"). Ask for a screenshot of their MT5 Market Watch and whether the account is Standard or Raw/ECN. Ask them to confirm the connection used the main password, not the investor one. If it was the investor access, they reconnect in the app with the main password. Never ask them to send, type or give the password. Ask them to check that KYC is approved at their broker. Do NOT say there was no trade, no setup, a quiet day, or that Algoria is waiting for a setup. Never say the trade arrived on their account or that their copy works. Never name yourself and never send them to another person. Reply in the member's language.`;
     case 'quiet':
-      return `MASTER TRADES (table trades, strategy S${look.strategy}, since ${look.sinceIso}, gold): none in this window. You may say honestly that Algoria has not taken a trade in this window. Do not invent a profit or a future result. Never say the member received a trade or that their copy works.`;
+      return `MASTER TRADES (table trades, strategy S${look.strategy}, since ${look.sinceIso}, gold): none in this window. You may say honestly that Algoria has not taken a trade in this window. Do not invent a profit or a future result. Never say the member received a trade or that their copy works. Never ask them to send a password.`;
     case 'unread':
-      return `MASTER TRADES: the trades table could not be read. Do NOT say there was no setup, no trade, or that Algoria is waiting for a setup. Point them to Mathieu as the text ${MATHIEU_HANDLE}, never a t.me link. Never ask for a password. Reply in the member's language.`;
+      return `MASTER TRADES: the trades table could not be read. You already speak as the person they are talking to, first person. Say you will check their copy and ask for the same details: a screenshot of their MT5 Market Watch, Standard or Raw/ECN, confirm the main password was used and not the investor one (if it was the investor access, they reconnect in the app with the main password; never ask them to send the password), and that KYC is approved at their broker. Do NOT say there was no setup, no trade, or that Algoria is waiting for a setup. Never say the trade arrived on their account or that their copy works. Never name yourself and never send them to another person. Reply in the member's language.`;
     default: {
       const _n: never = look;
       return _n;

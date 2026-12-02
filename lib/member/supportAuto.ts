@@ -1372,7 +1372,7 @@ export async function handleSupportAssetCallback(db: Db, cq: any): Promise<boole
     a = { ...before, kind: FAQ_KIND, situation: c.value, lang: 'en', active: true };
     toast = `✓ ${faqSituationLabel(c.value)}${r.replaced ? ' · l’ancien vocal de ce thème est désactivé' : ''}`;
     const copyingNote = c.value === 'faq_not_copying_yet'
-      ? `\n\nCette ligne ne part que s’il n’y a aucun trade du maître sur la fenêtre. S’il a tradé, on le dit et on oriente vers @mathieu_algoria. Si la lecture des trades échoue, on n’écrit pas « no setup ».`
+      ? `\n\nCette ligne ne part que s’il n’y a aucun trade du maître sur la fenêtre. S’il a tradé, on le dit à la première personne et on demande la capture Market Watch, Standard ou Raw/ECN, le mot de passe principal (jamais le mot de passe lui-même) et le KYC. Si la lecture échoue, on ne dit pas « no setup » : on dit qu’on vérifie et on demande les mêmes éléments.`
       : '';
     const waitNote = c.value === FAQ_WAIT_TOPIC
       ? `⏳ Vocal gardé en base.${r.replaced ? ` L’ancien est désactivé (toujours dans la base).` : ''}\nIl ne part chez personne : pas de message d’absence. Le support reste disponible.`
