@@ -755,7 +755,7 @@ export async function POST(req: Request) {
           const history = ((past ?? []) as Array<{ id: string; kind: string; detail: Record<string, unknown> | null }>).filter((h) => !packIds.has(String(h.id))).slice(0, 6).reverse()
             .map((h) => ({ from: h.kind === 'bot_reply' ? 'member' as const : 'algoria' as const, text: String(h.detail?.text ?? h.detail?.note ?? '') }))
             .filter((h) => h.text);
-          const outcome = said === '[media]' ? null : await draftReply({ text: said, locale: member?.locale, member, history });
+          const outcome = said === '[media]' ? null : await draftReply({ text: said, locale: member?.locale, member, history, tgId });
           const draft = outcome?.draft ?? null;
           // GARDE-FOUS DU MODE AUTONOME : question jugée simple, mode ON, et pas plus d'UNE réponse automatique
           // par 10 min ni de TROIS par 24 h pour la même personne — au-delà, c'est une conversation, donc Mathieu.

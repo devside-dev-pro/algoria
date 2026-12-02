@@ -26,6 +26,7 @@
 // SUPPORT_AUTOPILOT=off (plus d'envoi seul : toutes les réponses redeviennent des cartes à valider).
 // SUPPORT_AUTO_WINDOW=off (défaut) : pas de réponse FAQ seule ni d'accusé d'attente entre 05:00 et 09:00
 //   Asia/Dubai. « on » n'active la fenêtre qu'après que Mathieu a posé la variable lui-même (lib/member/supportWindow.ts).
+import { notCopyingLine, unreadReply } from './masterSilence';
 import { draftReply, draftTraceDetail } from './replyDraft';
 import { adminTgIds } from './notifyOwner';
 import { batchPromptText, splitBatch } from './supportBatch';
@@ -580,7 +581,7 @@ async function doReply(db: Db, job: Job): Promise<JobResult> {
   // le dernier message d'abord (LATEST), le reste en contexte (EARLIER) quand le lot s'étale ; les tests (pays,
   // incident, lien broker…) restent sur `joined`
   const promptText = batchPromptText(batch.map((b) => ({ created_at: b.created_at, text: String(b.detail?.text ?? '') })).filter((l) => l.text && !l.text.startsWith('[')));
-  const outcome = await draftReply({ text: promptText || joined || '(no text, only the screenshot)', locale: member?.locale ?? null, member, history, mode: 'business', timeoutMs: 30_000, images, note, sentBefore });
+  const outcome = await draftReply({ text: promptText || joined || '(no text, only the screenshot)', locale: member?.locale ?? null, member, history, mode: 'business', timeoutMs: 30_000, images, note, sentBefore, tgId: job.tg_id });
   const draft = outcome.draft;
   // La trace (modèle réel, stop, brut, version du cerveau) est sur la ligne quoi qu'il arrive ensuite : carte,
   // envoi, ou rien. Un texte refusé par un garde-fou n'est pas mis dans `draft` (le bouton Envoyer l'enverrait).
@@ -723,7 +724,10 @@ async function doReply(db: Db, job: Job): Promise<JobResult> {
     await reviewCard(db, conn, last.id, base, member, draft.text, why ?? `🎙 vocal FAQ à valider (${faq.reason})`);
     await maybeReviewHold(db, job, member, manual || webinarLead);
     if (faq.mode === 'card' && faqAsset && faq.topic) {
-      await tg('sendMessage', { chat_id: conn.userChatId, text: `🎙 Ton vocal FAQ « ${FAQ_LABELS[faq.topic]} » colle à sa question. Un tap l’envoie dans sa conversation, avec la ligne :\n« ${FAQ_LINES[faq.topic]} »`, disable_web_page_preview: true, reply_markup: faqCardButton(faqAsset.id, last.id, faq.topic) }).catch(() => null);
+      const faqLine = faq.topic === 'faq_not_copying_yet'
+        ? await notCopyingLine({ db, text: joined, tgId: job.tg_id, strategy: member?.strategy, locale: member?.locale, goLive: member?.connected_at ?? null }).catch(() => unreadReply('en'))
+        : FAQ_LINES[faq.topic];
+      await tg('sendMessage', { chat_id: conn.userChatId, text: `🎙 Ton vocal FAQ « ${FAQ_LABELS[faq.topic]} » colle à sa question. Un tap l’envoie dans sa conversation, avec la ligne :\n« ${faqLine} »`, disable_web_page_preview: true, reply_markup: faqCardButton(faqAsset.id, last.id, faq.topic) }).catch(() => null);
     }
     return { status: 'done', result: { outcome: 'review', reason: why ?? faq.reason, ...extra, ...faqExtra } };
   }
@@ -950,7 +954,10 @@ async function sendFaqVoice(
   await sleep(2000);
   await tg('sendChatAction', { ...biz, action: 'typing' });
   await sleep(1500);
-  const line = FAQ_LINES[topic];
+  // « pas encore de trades » : la ligne figée disait « clean gold setup » sans lire `trades`.
+  const line = topic === 'faq_not_copying_yet'
+    ? await notCopyingLine({ db, text: String(row.detail?.text ?? ''), tgId: row.tg_id })
+    : FAQ_LINES[topic];
   const r = await tg('sendMessage', { ...biz, text: line, disable_web_page_preview: true });
   if (r.ok) await db.from('member_actions').insert({ tg_id: row.tg_id, member_no: row.member_no, kind: BIZ_KIND, status: 'done', done_by: by, detail: { from: 'owner', via: 'faq_voice_line', text: line, topic, asset_id: asset.id, conn: biz.business_connection_id } });
   await db.from('member_actions').update({ detail: {
@@ -1364,9 +1371,12 @@ export async function handleSupportAssetCallback(db: Db, cq: any): Promise<boole
     if (r.error) { await answer(`⨯ Pas enregistré (${r.error.slice(0, 80)})`); return true; }
     a = { ...before, kind: FAQ_KIND, situation: c.value, lang: 'en', active: true };
     toast = `✓ ${faqSituationLabel(c.value)}${r.replaced ? ' · l’ancien vocal de ce thème est désactivé' : ''}`;
+    const copyingNote = c.value === 'faq_not_copying_yet'
+      ? `\n\nCette ligne ne part que s’il n’y a aucun trade du maître sur la fenêtre. S’il a tradé, on le dit à la première personne et on demande la capture Market Watch, Standard ou Raw/ECN, le mot de passe principal (jamais le mot de passe lui-même) et le KYC. Si la lecture échoue, on ne dit pas « no setup » : on dit qu’on vérifie et on demande les mêmes éléments.`
+      : '';
     const waitNote = c.value === FAQ_WAIT_TOPIC
       ? `⏳ Vocal gardé en base.${r.replaced ? ` L’ancien est désactivé (toujours dans la base).` : ''}\nIl ne part chez personne : pas de message d’absence. Le support reste disponible.`
-      : `❓ Vocal FAQ « ${faqSituationLabel(c.value)} » actif.${r.replaced ? ` L’ancien vocal de ce thème est désactivé (toujours dans la base : « bulles » puis ↩️ pour le remettre).` : ''}\nIl part quand un prospect pose cette question (thème sûr), suivi de :\n« ${isFaqTopic(c.value) ? FAQ_LINES[c.value] : ''} »`;
+      : `❓ Vocal FAQ « ${faqSituationLabel(c.value)} » actif.${r.replaced ? ` L’ancien vocal de ce thème est désactivé (toujours dans la base : « bulles » puis ↩️ pour le remettre).` : ''}\nIl part quand un prospect pose cette question (thème sûr), suivi de :\n« ${isFaqTopic(c.value) ? FAQ_LINES[c.value] : ''} »${copyingNote}`;
     await tg('sendMessage', { chat_id: cq.message?.chat?.id, reply_to_message_id: cq.message?.message_id, text: waitNote, disable_web_page_preview: true });
   } else if (c.op === 'faq') {
     // vocal pays → vocal FAQ, thème à choisir (tant qu'il n'est pas choisi, il ne part chez personne)
