@@ -25,6 +25,7 @@ import { trackFacts } from './trackFacts';
 import { webinarFacts } from './webinar';
 import { sdb } from './server';
 import { ALLOWED_RESULT_LINKS, FOLLOW_UP_LINE, HISTORY_RESULTS_NOTE, INCIDENT, INCIDENT_NOTE, INCIDENT_PARAGRAPH, INCIDENT_TALK, LOSSES_REPLY_RULE, MYFXBOOK_URL, resultsPolicy, type ResultsPolicy } from './incident';
+import { asksWhyNoTrade, correctMissingTradeReply, loadMasterSilence, masterActivityNote, replyLang, type SilenceLook } from './masterSilence';
 
 const MODEL = process.env.ALGORIA_REPLY_MODEL ?? 'claude-haiku-4-5-20251001';
 const SUPPORT_MODEL = process.env.ALGORIA_SUPPORT_MODEL ?? 'claude-sonnet-5-5';
@@ -278,6 +279,8 @@ export interface DraftInput {
   /** 28/10/2026 : textes déjà envoyés à cette personne, au-delà du Recent exchange (le paragraphe d'incident ne
    *  repart jamais deux fois). Les messages « algoria » de `history` s'y ajoutent toujours. */
   sentBefore?: string[];
+  /** Pour la date de Go Live (« je n'ai jamais reçu de trade »), lue dans member_actions si connected_at manque. */
+  tgId?: number | null;
 }
 
 export interface Draft {
@@ -888,6 +891,14 @@ function emptyPartial(): Omit<DraftTrace, 'issue' | 'retried'> {
   return { model: null, stop: null, raw: null, knowledgeAt: null, memoryAt: null, knowledgeHash: null, memoryHash: null, usage: null };
 }
 
+function stripBotSignature(text: string): string {
+  for (const loc of ['en', 'it'] as const) {
+    const tail = `\n\n${SIGNATURE[loc]}`;
+    if (text.endsWith(tail)) return text.slice(0, -tail.length).trim();
+  }
+  return text;
+}
+
 async function attempt(i: DraftInput, retry: string | null): Promise<{ draft: Draft | null; issue: string | null; partial: Omit<DraftTrace, 'issue' | 'retried'> }> {
   const partial = emptyPartial();
   if (!process.env.ANTHROPIC_API_KEY) return { draft: null, issue: 'clé du modèle absente', partial };
@@ -905,12 +916,14 @@ async function attempt(i: DraftInput, retry: string | null): Promise<{ draft: Dr
   const requested = biz ? SUPPORT_MODEL : MODEL;
   const [them, us] = biz ? ['Client', 'Mathieu'] : ['Member', 'Algoria'];
   const history = i.history.length ? i.history.map((h) => `${h.from === 'member' ? them : us}: ${h.text.replace(/\s+/g, ' ').slice(0, 300)}`).join('\n') : '(none)';
-  const user = `${them}: ${i.member?.member_no != null ? `member #${i.member.member_no}` : biz ? 'not an Algoria member yet' : 'unknown'} ${i.member?.tg_username ? '@' + i.member.tg_username : (i.member?.tg_name ?? '')}\nStatus: ${statusLine}\nApp language: ${i.locale ?? 'en'}\n\nRecent exchange:\n${history}\n\nNew message from the ${them.toLowerCase()} (people often split one sentence over several messages, like "how" / "are" / "you ?": read the lines below together as ONE message, with the Recent exchange, and answer the whole; never answer one piece on its own. When they are split into EARLIER and LATEST, answer the LATEST first, and the EARLIER part only if it is still unanswered)${i.images?.length ? ` (with ${i.images.length} screenshot${i.images.length > 1 ? 's' : ''}, above)` : ''}:\n"""${i.text.slice(0, 1200)}"""${i.note ? `\n\nNote: ${i.note}` : ''}${retry ? `\n\nYour previous answer was rejected: ${retry}. Write it again.` : ''}\n\nReturn the JSON, on ONE line (write \\n inside the "reply" string for a line break).`;
+  const userBody = `${them}: ${i.member?.member_no != null ? `member #${i.member.member_no}` : biz ? 'not an Algoria member yet' : 'unknown'} ${i.member?.tg_username ? '@' + i.member.tg_username : (i.member?.tg_name ?? '')}\nStatus: ${statusLine}\nApp language: ${i.locale ?? 'en'}\n\nRecent exchange:\n${history}\n\nNew message from the ${them.toLowerCase()} (people often split one sentence over several messages, like "how" / "are" / "you ?": read the lines below together as ONE message, with the Recent exchange, and answer the whole; never answer one piece on its own. When they are split into EARLIER and LATEST, answer the LATEST first, and the EARLIER part only if it is still unanswered)${i.images?.length ? ` (with ${i.images.length} screenshot${i.images.length > 1 ? 's' : ''}, above)` : ''}:\n"""${i.text.slice(0, 1200)}"""${i.note ? `\n\nNote: ${i.note}` : ''}${retry ? `\n\nYour previous answer was rejected: ${retry}. Write it again.` : ''}`;
   try {
     const client = new Anthropic({ timeout: i.timeoutMs ?? 8000, maxRetries: 0 });
     // 🎤 la prochaine session de webinaire (24/10/2026) : sa date vient de la base, jamais du knowledge
-    const [kMeta, mMeta, trackNow, webinar] = await Promise.all([
+    // Trades du maître avant « pas de setup » : seulement si le message parle de trades absents.
+    const [kMeta, mMeta, trackNow, webinar, silence] = await Promise.all([
       getAgentDocMeta('knowledge'), getAgentDocMeta('memory'), trackFacts(), webinarFacts(sdb()).catch(() => null),
+      loadMasterSilence({ text: i.text, strategy: i.member?.strategy, goLive: i.member?.connected_at ?? null, tgId: i.tgId ?? null }).catch((): SilenceLook | null => (asksWhyNoTrade(i.text) ? { status: 'unread' } : null)),
     ]);
     partial.knowledgeAt = kMeta.updatedAt;
     partial.memoryAt = mMeta.updatedAt;
@@ -921,6 +934,7 @@ async function attempt(i: DraftInput, retry: string | null): Promise<{ draft: Dr
     const built = buildDraftSystem({
       biz, locale: i.locale, knowledge: kMeta.text, memory: mMeta.text, trackNow, webinar, status: i.member?.status ?? null,
     });
+    const user = `${userBody}${silence ? `\n\n${masterActivityNote(silence)}` : ''}\n\nReturn the JSON, on ONE line (write \\n inside the "reply" string for a line break).`;
     // LE SUPPORT DE MATHIEU (16/10/2026) : ses réponses partent seules quand le modèle est sûr, donc le meilleur modèle
     // (ALGORIA_SUPPORT_MODEL). Le prompt part en blocs (05/11/2026, voir promptBlocks) : le socle et les leçons en
     // cache 1 h, les chiffres qui bougent après, hors cache.
@@ -947,6 +961,22 @@ async function attempt(i: DraftInput, retry: string | null): Promise<{ draft: Dr
       knowledge: built.knowledge, knownPct: built.knownPct, stopReason: res.stop_reason,
       sentBefore: [...(i.sentBefore ?? []), ...i.history.filter((h) => h.from === 'algoria').map((h) => h.text)],
     });
+    if (judged.draft?.text && silence) {
+      const loc = (i.locale ?? 'en') === 'it' ? 'it' : 'en';
+      const body = stripBotSignature(judged.draft.text);
+      const fixed = correctMissingTradeReply(body, silence, replyLang(i.text, i.locale));
+      if (fixed !== body) {
+        const guard = replyTextIssue(fixed, {
+          biz, sys: built.system, userText: i.text, holdResults: built.policy !== 'open',
+          knowledge: built.knowledge, knownPct: built.knownPct,
+          sentBefore: [...(i.sentBefore ?? []), ...i.history.filter((h) => h.from === 'algoria').map((h) => h.text)],
+        });
+        // Le texte corrigé ne passe pas un garde-fou déjà là : on n'envoie pas le mensonge à la place.
+        if (guard) return { draft: null, issue: guard, partial };
+      }
+      const text = biz ? fixed : `${fixed}\n\n${SIGNATURE[loc]}`;
+      return { draft: { ...judged.draft, text }, issue: null, partial };
+    }
     return { ...judged, partial };
   } catch (e) {
     const msg = String((e as { message?: string })?.message ?? e);

@@ -74,6 +74,7 @@ export const FAQ_LINES: Record<FaqTopic, string> = {
   faq_risk_lots: 'Default sizing is about 0.01 lot per ~$500 balance — change it anytime in the app.',
   faq_kyc_raisefx: 'Finish broker KYC first — especially RaiseFX level 2 — then come back to connect in the app.',
   faq_app_login: `App: ${APP_URL} — if an old icon is broken, delete it and reinstall from ${APP_URL}/download.`,
+  // Jour vraiment sans trade du maître. S'il a tradé, ou si la table ne se lit pas, lib/member/masterSilence.ts remplace cette ligne.
   faq_not_copying_yet: 'If you’re connected, the AI only trades when there’s a clean gold setup — quiet days are normal.',
   faq_incident: LOSSES_LINE,
 };
